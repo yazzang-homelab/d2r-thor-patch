@@ -1,6 +1,6 @@
 # d2r-thor-patch
 
-[한국어](README.md) | **简体中文** | [日本語](README.ja.md)
+[English](README.md) | [한국어](README.ko.md) | **简体中文** | [日本語](README.ja.md)
 
 让 **《暗黑破坏神 II：狱火重生》**（Switch 版，构建号 95035）在安卓掌机上原生运行的**补丁集**。
 补丁基于公开项目 [d2r-handheld](https://github.com/yazzang-homelab/d2r-handheld)，需要自行编译。

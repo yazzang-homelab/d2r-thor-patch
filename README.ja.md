@@ -1,6 +1,6 @@
 # d2r-thor-patch
 
-[한국어](README.md) | [简体中文](README.zh.md) | **日本語**
+[English](README.md) | [한국어](README.ko.md) | [简体中文](README.zh.md) | **日本語**
 
 **『ディアブロ II リザレクテッド』**（Switch 版、ビルド 95035）を Android 携帯ゲーム機でネイティブ動作させるための**パッチ集**です。
 公開プロジェクト [d2r-handheld](https://github.com/yazzang-homelab/d2r-handheld) に適用し、ご自身でビルドします。
