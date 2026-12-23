@@ -1,0 +1,1379 @@
+diff --git a/tools/mkbrickmod.py b/tools/mkbrickmod.py
+index 354416a7459fab20ca9ca64af0ccbeb33b512582..e099bebb732d6a3cbc81f082c43441a78c2d0c25 100755
+--- a/tools/mkbrickmod.py
++++ b/tools/mkbrickmod.py
+@@ -130,6 +130,18 @@ def remove_children(node: dict, names: set) -> None:
+         node['children'] = [c for c in node['children'] if widget_name(c) not in names]
+ 
+ 
++def hide_children_offscreen(node: dict, names: set) -> None:
++    """Keep widgets instantiated in the C++ widget tree so FindChild() never returns NULL
++    (e.g. CharacterSelectPanel::OnLoad -> TabBarWidget::SetActiveTab(Tabs, 1, 0) at main.img+0xadeffc),
++    while keeping them invisible, zero-sized, offscreen, and non-navigable."""
++    for child in node.get('children', []):
++        if widget_name(child) in names:
++            f = ensure_fields(child)
++            f['visible'] = False
++            f['rect'] = {'x': -20000, 'y': -20000, 'width': 0, 'height': 0}
++            f.pop('navigation', None)
++
++
+ def remove_children_by_type(node: dict, types: set) -> None:
+     if 'children' in node:
+         node['children'] = [c for c in node['children'] if c.get('type') not in types]
+@@ -449,7 +461,10 @@ def transform_character_select_console(doc: dict) -> dict:
+     if bg is not None:
+         cover = find_child(bg, 'BackgroundCover')
+         if cover is not None:
+-            remove_children(cover, {'Online', 'LeftPrompt', 'RightPrompt', 'Tabs'})
++            # MUST keep Tabs/Online/Prompts in the child tree (hidden offscreen) because
++            # CharacterSelectPanel::OnLoad unconditionally calls FindChild("Tabs")->SetActiveTab(1, 0)
++            # at main.img+0xadeffc (NULL + 0xdc4 SIGSEGV if removed!).
++            hide_children_offscreen(cover, {'Online', 'LeftPrompt', 'RightPrompt', 'Tabs'})
+             local_btn = find_child(cover, 'Local')
+             if local_btn is not None:
+                 ensure_fields(local_btn)['rect'] = {'x': 240, 'y': 55}
+@@ -464,7 +479,7 @@ def transform_online_play_mode_modal(doc: dict) -> dict:
+     ensure_fields(doc)['defaultWidget'] = 'Offline'
+     frame = find_child(doc, 'Frame')
+     if frame is not None:
+-        remove_children(frame, {'Online'})
++        hide_children_offscreen(frame, {'Online'})
+         offline = find_child(frame, 'Offline')
+         if offline is not None:
+             of = ensure_fields(offline)
+@@ -484,7 +499,7 @@ def transform_play_panel_console(doc: dict) -> dict:
+     # Solo column is ~920px wide; x=-478 centers it cleanly inside 2880 at scale=1.04
+     f['rect'] = {'x': -478, 'y': 258, 'scale': '$ConsoleUIScale'}
+ 
+-    remove_children(doc, {
++    hide_children_offscreen(doc, {
+         'CreateGameTitle', 'CreateGameButton', 'CreateGameDetails',
+         'JoinGameTitle', 'JoinGameButton', 'JoinGameDetails',
+     })
+@@ -747,6 +762,174 @@ def transform_hud_panel_rg34(doc: dict) -> dict:
+     return doc
+ 
+ 
++# ---------------------------------------------------------------------------
++# 10b. AYN Thor 6.0" 16:9 1080p OLED Profile (Full HD 3D + Legacy 2D)
++# ---------------------------------------------------------------------------
++
++THOR_FONTS_HD = {
++    'SmallFontSize': 30,
++    'MediumFontSize': 34,
++    'XMediumFontSize': 36,
++    'MediumLargeFontSize': 40,
++    'XMediumLargeFontSize': 42,
++    'LargeFontSize': 46,
++    'TooltipFontSize': 44,
++    'SmallPanelFontSize': 32,
++}
++
++THOR_FONTS_LV = {
++    'SmallFontSize': 34,
++    'MediumFontSize': 38,
++    'XMediumFontSize': 40,
++    'MediumLargeFontSize': 42,
++    'XMediumLargeFontSize': 44,
++    'LargeFontSize': 48,
++    'TooltipFontSize': 44,
++    'SmallPanelFontSize': 34,
++}
++
++THOR_DECLUTTER_OFFSCREEN_WIDGETS = {
++    'Overlay',
++    'RunButton',
++    'StaminaBar',
++    'RunButtonPrompt',
++    'SkillSwapIndicator',
++    'LTButtonPrompt',
++    'SkillButton1',
++    'SkillButton2',
++    'SkillButton3',
++    'SkillButton4',
++    'SkillButton5',
++    'SkillButton6',
++    'Belt',
++}
++
++
++def transform_profile_thor_console_hd(doc: dict) -> dict:
++    doc.update(THOR_FONTS_HD)
++    doc['ConsoleUIScale'] = 1.08
++    return doc
++
++
++def transform_profile_thor_console_lv(doc: dict) -> dict:
++    doc.update(THOR_FONTS_LV)
++    doc['ConsoleUIScale'] = 1.08
++    return doc
++
++
++def transform_profile_thor_handheld_hd(doc: dict) -> dict:
++    doc.update(THOR_FONTS_HD)
++    return doc
++
++
++def transform_profile_thor_handheld_lv(doc: dict) -> dict:
++    doc.update(THOR_FONTS_LV)
++    return doc
++
++
++def transform_title_screen_thor(doc: dict) -> dict:
++    """Keep native 16:9 1080p title layout while hiding debug/BGS server text."""
++    for child in doc.get('children', []):
++        nm = widget_name(child)
++        if nm in TITLE_OFFSCREEN_WIDGETS:
++            f = ensure_fields(child)
++            f['visible'] = False
++            f['rect'] = {'x': -20000, 'y': -20000, 'width': 0, 'height': 0}
++    return doc
++
++
++def transform_main_menu_thor(doc: dict) -> dict:
++    """Keep full 3D campfire/act dioramas and 16:9 positions; strip only online/ladder warnings."""
++    pic = find_child(doc, 'PlayerInfoContainer')
++    if pic is not None:
++        remove_children(pic, MAIN_MENU_ONLINE_WARNINGS)
++    return doc
++
++
++def transform_play_panel_thor(doc: dict) -> dict:
++    """16:9 centered Solo Play panel with multiplayer lobby columns hidden offscreen."""
++    f = ensure_fields(doc)
++    f['defaultWidget'] = 'SoloPlayButton'
++    f['anchor'] = {'x': 0.5}
++    f['rect'] = {'x': -496, 'y': 258, 'scale': '$ConsoleUIScale'}
++
++    hide_children_offscreen(doc, {
++        'CreateGameTitle', 'CreateGameButton', 'CreateGameDetails',
++        'JoinGameTitle', 'JoinGameButton', 'JoinGameDetails',
++    })
++
++    bg = find_child(doc, 'Background')
++    if bg is not None:
++        bg['type'] = 'RectangleWidget'
++        bg['fields'] = {
++            'rect': {'x': -20, 'y': 0, 'width': 960, 'height': 1420},
++            'color': [0.04, 0.032, 0.038, 0.92],
++        }
++
++    solo = find_child(doc, 'SoloPlayButton')
++    if solo is not None:
++        ensure_fields(solo).pop('navigation', None)
++
++    legend = find_child(doc, 'Legend')
++    if legend is not None:
++        ensure_fields(legend)['rect'] = {'x': -400, 'y': 1490, 'width': 1720, 'height': 100}
++    return doc
++
++
++def transform_hud_panel_thor_declutter(doc: dict) -> dict:
++    """Dual-screen 16:9 corner-globe minimal top HUD: floating Health & Mana globes tucked into
++    the far bottom-left (36..172px) and bottom-right (1748..1884px) corners of 1920x1080 plus a
++    razor-thin centered ExpBar along the bottom bezel. Moves bottom-deck-duplicated SkillButton1..6,
++    Belt, StaminaBar, RunButton, prompts, and iron bar offscreen so C++ SetVisible(true) updates
++    never re-clutter the top 16:9 cinema viewport."""
++    f = ensure_fields(doc)
++    f['rect'] = {'x': -1920, 'y': -320, 'scale': 0.78}
++    for child in doc.get('children', []):
++        nm = widget_name(child)
++        if nm in THOR_DECLUTTER_OFFSCREEN_WIDGETS:
++            cf = ensure_fields(child)
++            cf['visible'] = False
++            cf['rect'] = {'x': -20000, 'y': -20000, 'width': 0, 'height': 0}
++        elif nm == 'HealthBall':
++            ensure_fields(child)['rect'] = {'x': 92, 'y': 42, 'width': 348, 'height': 350}
++            vd = find_child(child, 'ValueDisplay')
++            if vd is not None:
++                ensure_fields(vd)['rect'] = {'x': 195, 'y': 140}
++        elif nm == 'ManaBall':
++            ensure_fields(child)['rect'] = {'x': 4483, 'y': 42, 'width': 348, 'height': 350}
++            vd = find_child(child, 'ValueDisplay')
++            if vd is not None:
++                ensure_fields(vd)['rect'] = {'x': -195, 'y': 140}
++        elif nm == 'ExpBar':
++            # At HUDPanel y=-320 scale=0.78, y=346 places the 36u-tall 10-segment gold ExpBar
++            # cleanly inside the bottom 1080p safe zone (~10..24 screen px above bezel, zero clip).
++            ensure_fields(child)['rect'] = {'x': 1990, 'y': 346}
++        elif nm == 'LevelUpButton':
++            ensure_fields(child)['rect'] = {'x': 2400, 'y': 265}
++        elif nm == 'LevelUpFlourish':
++            ensure_fields(child)['rect'] = {'x': 2168, 'y': -1, 'scale': 1.1}
++    return doc
++
++
++THOR_TRANSFORMS = [
++    ('data/global/ui/Layouts/Controller/_profileConsoleHD.json', transform_profile_thor_console_hd),
++    ('data/global/ui/Layouts/Controller/_profileConsoleLV.json', transform_profile_thor_console_lv),
++    ('data/global/ui/Layouts/Controller/_profileHandheldHD.json', transform_profile_thor_handheld_hd),
++    ('data/global/ui/Layouts/Controller/_profileHandheldLV.json', transform_profile_thor_handheld_lv),
++    ('data/global/ui/Layouts/KoreaComplianceSplashPanelHD.json', transform_kr_compliance_splash),
++    ('data/global/ui/Layouts/TitleScreenPanelHD.json', transform_title_screen_thor),
++    ('data/global/ui/Layouts/Controller/TitleScreenPanelHD.json', transform_title_screen_thor),
++    ('data/global/ui/Layouts/Controller/MainMenuPanelHD.json', transform_main_menu_thor),
++    ('data/global/ui/Layouts/Controller/Console/MainMenuPanelHD.json', transform_main_menu_thor),
++    ('data/global/ui/Layouts/Controller/Console/MainMenuButtonRibbonHD.json', transform_main_menu_ribbon_console),
++    ('data/global/ui/Layouts/Controller/Console/MainMenuLinksHD.json', transform_main_menu_links_console),
++    ('data/global/ui/Layouts/Controller/Console/CharacterSelectPanelHD.json', transform_character_select_console),
++    ('data/global/ui/Layouts/Controller/Console/OnlinePlayModeModalHD.json', transform_online_play_mode_modal),
++    ('data/global/ui/Layouts/Controller/Console/PlayPanelHD.json', transform_play_panel_thor),
++    ('data/global/ui/Layouts/Controller/Console/SettingsPanelHD.json', transform_settings_panel_console),
++]
++
++
+ # ---------------------------------------------------------------------------
+ # 11. Pure-Legacy Visual-Only HD 3D Leaf Pruning (Canary A & B)
+ # ---------------------------------------------------------------------------
+@@ -1131,6 +1314,7 @@ def generate_mod(
+     out_dir: str,
+     profile: str = 'brick',
+     big_logo: bool = False,
++    thor_declutter: bool = False,
+     strip_ui_hd: bool = False,
+     strip_env_hd: bool = False,
+     strip_preload_vfx: bool = False,
+@@ -1150,19 +1334,26 @@ def generate_mod(
+         strip_ui_hd = True
+     use_big_logo = big_logo or (profile == 'rg34')
+ 
+-    transforms = list(TRANSFORMS)
+     # The other fonts serve the other languages; which one serves which is the game's business.
+     strip_fonts = strip_unused_locales and set(keep_locales) <= KO_EN_LOCALES
+-    if strip_fonts:
+-        transforms.append(('data/global/ui/Layouts/globaldata.json', transform_global_data_ko_fonts))
+-    if use_big_logo or profile == 'rg34':
+-        transforms = [
+-            (rel, transform_title_screen_rg34 if (use_big_logo and fn is transform_title_screen)
+-             else transform_hud_panel_rg34 if (profile == 'rg34' and fn is transform_hud_panel_controller)
+-             else fn)
+-            for rel, fn in transforms
+-        ]
+-        transforms.append(('data/global/ui/Layouts/LogoMenuPanelHD.json', transform_logo_menu))
++    if profile == 'thor':
++        transforms = list(THOR_TRANSFORMS)
++        if thor_declutter:
++            transforms.append(('data/global/ui/Layouts/Controller/HUDPanelHD.json', transform_hud_panel_thor_declutter))
++        if strip_fonts:
++            transforms.append(('data/global/ui/Layouts/globaldata.json', transform_global_data_ko_fonts))
++    else:
++        transforms = list(TRANSFORMS)
++        if strip_fonts:
++            transforms.append(('data/global/ui/Layouts/globaldata.json', transform_global_data_ko_fonts))
++        if use_big_logo or profile == 'rg34':
++            transforms = [
++                (rel, transform_title_screen_rg34 if (use_big_logo and fn is transform_title_screen)
++                 else transform_hud_panel_rg34 if (profile == 'rg34' and fn is transform_hud_panel_controller)
++                 else fn)
++                for rel, fn in transforms
++            ]
++            transforms.append(('data/global/ui/Layouts/LogoMenuPanelHD.json', transform_logo_menu))
+ 
+     wanted_lower = {rel.lower(): rel for rel, _ in transforms}
+     ui_hd_lower = {p.lower(): p for p in UI_HD_PRESETS}
+@@ -1483,10 +1674,15 @@ def main(argv=None) -> int:
+     )
+     ap.add_argument(
+         '--profile',
+-        choices=('brick', 'rg34'),
++        choices=('brick', 'rg34', 'thor'),
+         default='brick',
+         help='Target device UI profile (default: %(default)s)',
+     )
++    ap.add_argument(
++        '--thor-declutter',
++        action='store_true',
++        help='For --profile thor: sleeker top HUD (hides SkillButton1..6/LT/Run prompts, fades Belt) for Dual-Screen play',
++    )
+     ap.add_argument(
+         '--big-logo',
+         action='store_true',
+@@ -1558,6 +1754,7 @@ def main(argv=None) -> int:
+         args.out,
+         profile=args.profile,
+         big_logo=args.big_logo,
++        thor_declutter=args.thor_declutter,
+         strip_ui_hd=args.strip_ui_hd,
+         strip_env_hd=args.strip_env_hd,
+         strip_preload_vfx=args.strip_preload_vfx,
+diff --git a/tools/shader/make_pack.py b/tools/shader/make_pack.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..57c4523a41bd248d5461bc68fe9f048375a9fd3e
+--- /dev/null
++++ b/tools/shader/make_pack.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++"""make_pack.py <directory of .glsl files> <directory for glsl_pack.tar and glsl_pack.sha256>
++
++Packs translated shaders the way DataSetupManager.java unpacks them: a plain ustar archive, and its hash, which tells
++the app when to unpack again. The same shaders always give the same bytes.
++"""
++import hashlib
++import io
++import os
++import sys
++import tarfile
++
++
++def main(argv):
++    if len(argv) != 3:
++        sys.exit(__doc__)
++    source, target = argv[1:]
++    names = sorted(n for n in os.listdir(source) if n.endswith('.glsl'))
++    if not names:
++        sys.exit('no .glsl files in ' + source)
++    os.makedirs(target, exist_ok=True)
++    pack = os.path.join(target, 'glsl_pack.tar')
++    with tarfile.open(pack, 'w', format=tarfile.USTAR_FORMAT) as tar:
++        for name in names:
++            with open(os.path.join(source, name), 'rb') as f:
++                data = f.read()
++            info = tarfile.TarInfo(name)
++            info.size, info.mode = len(data), 0o644
++            tar.addfile(info, io.BytesIO(data))
++    with open(pack, 'rb') as f:
++        digest = hashlib.sha256(f.read()).hexdigest()
++    with open(os.path.join(target, 'glsl_pack.sha256'), 'w') as f:
++        f.write(digest + '\n')
++    print('%d shaders, %s' % (len(names), digest))
++
++
++if __name__ == '__main__':
++    main(sys.argv)
+diff --git a/tools/shader/maxwell2glsl.py b/tools/shader/maxwell2glsl.py
+index 1f7afd32423e9678a71c89aa9d01dff6c502e3c7..77a05349c6b1407a9dbdb4b40e917761d89779ca 100644
+--- a/tools/shader/maxwell2glsl.py
++++ b/tools/shader/maxwell2glsl.py
+@@ -17,6 +17,7 @@ import mx_tex
+ import mx_half
+ import mx_opt
+ import mx_short
++import mx_structure
+ from mx_parse import Shader, Unsupported, blocks_of, need_envydis
+ 
+ PREFIX = {'vertex': 'vs', 'fragment': 'fs', 'compute': 'cs', 'geometry': 'gs', 'tess_control': 'tc', 'tess_eval': 'te'}
+@@ -28,7 +29,7 @@ OPS = {
+     'tld4': mx_tex.op_tld4, 'txq': mx_tex.op_txq,
+     'shfl': mx_ops.op_shfl, 'fswzadd': mx_ops.op_fswzadd,
+     'fadd': mx_ops.op_fadd, 'fadd32i': mx_ops.op_fadd, 'fmul': mx_ops.op_fmul, 'fmul32i': mx_ops.op_fmul, 'ffma': mx_ops.op_ffma,
+-    'fmnmx': mx_ops.op_fmnmx, 'imnmx': mx_ops.op_imnmx, 'fcmp': mx_ops.op_fcmp, 'icmp': mx_ops.op_icmp, 'fset': mx_ops.op_fset,
++    'fmnmx': mx_ops.op_fmnmx, 'imnmx': mx_ops.op_imnmx, 'vmnmx': mx_ops.op_vmnmx, 'fcmp': mx_ops.op_fcmp, 'icmp': mx_ops.op_icmp, 'fset': mx_ops.op_fset,
+     'iset': mx_ops.op_iset, 'fsetp': mx_ops.op_fsetp, 'isetp': mx_ops.op_isetp, 'psetp': mx_ops.op_psetp, 'sel': mx_ops.op_sel,
+     'mov': mx_ops.op_mov, 'mov32i': mx_ops.op_mov, 'iadd': mx_ops.op_iadd, 'iadd32i': mx_ops.op_iadd, 'iscadd': mx_ops.op_iscadd,
+     'iadd3': mx_ops.op_iadd3, 'shl': mx_ops.op_shl, 'shr': mx_ops.op_shr, 'lop': mx_ops.op_lop, 'lop32i': mx_ops.op_lop32i,
+@@ -37,13 +38,13 @@ OPS = {
+     'i2i': mx_more.op_i2i, 'mufu': mx_more.op_mufu, 'rro': mx_more.op_rro, 'lea': mx_more.op_lea, 'ipa': mx_more.op_ipa,
+     'ld': mx_more.op_ld, 'st': mx_more.op_st, 'ldg': mx_more.op_ldg, 'stg': mx_more.op_stg, 'tex': mx_tex.op_tex,
+     'txd': mx_tex.op_txd, 'tlds': mx_tex.op_tlds, 'hadd2': mx_half.op_hadd2, 'hsetp2': mx_half.op_hsetp2,
+-    'atoms': mx_compute.op_atoms, 'atom': mx_compute.op_atom, 'vote': mx_compute.op_vote, 'bar': mx_compute.op_bar,
++    'atoms': mx_compute.op_atoms, 'atom': mx_compute.op_atom, 'red': mx_compute.op_red, 'vote': mx_compute.op_vote, 'bar': mx_compute.op_bar,
+     'sust': mx_compute.op_sust,
+ }
+ # Where an instruction's register results go: operand index and how many registers from it.
+ WRITES = {'lop': [(1, 1)], 'lop3': [(0, 1), (1, 1)], 'tex': [(0, 4)], 'txd': [(0, 4)], 'tlds': [(0, 2), (1, 2)], 'ld': [(0, 4)],
+           'ldg': [(0, 4)], 'lea': [(1, 1)], 'shfl': [(1, 1)], 'tld4': [(0, 4)], 'txq': [(0, 4)], 'sust': [], 'bar': [],
+-          'st': [], 'stg': []}
++          'st': [], 'stg': [], 'red': []}
+ 
+ 
+ def condition(e, insn):
+@@ -74,42 +75,111 @@ def storage_word(e, op):
+     return '0u'
+ 
+ 
++def written_preds(insn):
++    """Predicate numbers an instruction may write."""
++    preds = []
++    if insn.name in ('isetp', 'fsetp', 'psetp'):
++        for op in insn.ops[:2]:
++            if op.kind == 'p' and op.n != 7:
++                preds.append(op.n)
++    elif insn.name == 'csetp':
++        if insn.ops and insn.ops[0].kind == 'p' and insn.ops[0].n != 7:
++            preds.append(insn.ops[0].n)
++    elif insn.name == 'hsetp2':
++        for p in ((insn.word >> 3) & 7, insn.word & 7):
++            if p != 7:
++                preds.append(p)
++    elif insn.name == 'r2p':
++        if len(insn.ops) >= 2 and insn.ops[1].kind == 'i':
++            for n in range(7):
++                if insn.ops[1].value >> n & 1:
++                    preds.append(n)
++    elif insn.name == 'vote':
++        if len(insn.ops) >= 2 and insn.ops[1].kind == 'p' and insn.ops[1].n != 7:
++            preds.append(insn.ops[1].n)
++    elif insn.name == 'lop' and (insn.has('z') or insn.has('nz')):
++        if insn.ops and insn.ops[0].kind == 'p' and insn.ops[0].n != 7:
++            preds.append(insn.ops[0].n)
++    elif insn.name == 'lop3' and (insn.has('z') or insn.has('nz')) and len(insn.ops) > 5:
++        if insn.ops[-6].kind == 'p' and insn.ops[-6].n != 7:
++            preds.append(insn.ops[-6].n)
++    return preds
++
++
+ def handle_step(e, insn):
+-    """Follows texture handles through mov and or. True when the instruction only moves handle words."""
++    """Follows texture handles through mov and or, and tracks constant register immediates.
++    True when the instruction only moves handle words."""
++    g = insn.pred
++
+     def source(op):
+         if op.kind == 'c' and op.buf == 2 and op.reg is None and mx_compute.IMAGE_WORDS <= op.off < mx_tex.WORDS_END:
+             return {op.off}
+-        if op.kind == 'r' and op.n in e.handles:
+-            return e.handles[op.n]
++        if op.kind == 'r':
++            d = e.handles.get(op.n)
++            if d:
++                return d.get(g) or d.get(None)
+         return None
++
++    def set_handle(reg, offsets):
++        if g is None:
++            e.handles[reg] = {None: offsets}
++        else:
++            e.handles.setdefault(reg, {})[g] = offsets
++
+     # Under a predicate too: the instruction that uses the handle is under the same one.
+     if insn.name == 'mov' and len(insn.ops) > 1 and source(insn.ops[1]) and insn.ops[1].kind == 'c':
+-        e.handles[insn.ops[0].n] = source(insn.ops[1])
++        set_handle(insn.ops[0].n, source(insn.ops[1]))
++        e.const_regs.pop(insn.ops[0].n, None)
+         return True
+     if insn.name == 'lop' and insn.has('or') and len(insn.ops) == 4:
+         a, b = source(insn.ops[2]), source(insn.ops[3])
+         if a and b and not insn.ops[2].mods and not insn.ops[3].mods:
+-            e.handles[insn.ops[1].n] = a | b
++            set_handle(insn.ops[1].n, a | b)
++            e.const_regs.pop(insn.ops[1].n, None)
+             return True
+     for index, count in WRITES.get(insn.name, [(0, 1)]):
+-        if insn.name in ('tex', 'txd'):
++        if insn.name in ('tex', 'txd', 'tld4', 'txq'):
+             count = bin(insn.ops[-1].value).count('1')
+         elif insn.name in ('ld', 'ldg'):
+             count = next((int(f[1:]) // 32 for f in insn.flags if f in ('b32', 'b64', 'b96', 'b128')), 4)
+         if index < len(insn.ops) and insn.ops[index].kind == 'r':
+             for n in range(insn.ops[index].n, insn.ops[index].n + count):
+-                e.handles.pop(n, None)
++                if g is None:
++                    e.handles.pop(n, None)
++                elif n in e.handles:
++                    e.handles[n].pop(g, None)
++                    e.handles[n].pop(None, None)
++                    if not e.handles[n]:
++                        del e.handles[n]
++                e.const_regs.pop(n, None)
++    for p in written_preds(insn):
++        for r in list(e.handles):
++            e.handles[r].pop((p, False), None)
++            e.handles[r].pop((p, True), None)
++            if not e.handles[r]:
++                del e.handles[r]
+     # A copy of a handle is a handle (and is still copied: the register may be read as a number too).
+     if insn.name == 'mov' and len(insn.ops) == 3 and insn.ops[1].kind == 'r' and not insn.ops[1].mods and insn.ops[2].value == 0xf:
+-        if insn.ops[1].n in e.handles and insn.ops[0].kind == 'r':
+-            e.handles[insn.ops[0].n] = e.handles[insn.ops[1].n]
++        if insn.ops[0].kind == 'r':
++            d = e.handles_before.get(insn.ops[1].n)
++            h = (d.get(g) or d.get(None)) if d else None
++            if h:
++                set_handle(insn.ops[0].n, h)
++    # Track unconditional constant register immediates for aoffi constant folding.
++    if g is None and insn.name in ('mov', 'mov32i') and len(insn.ops) >= 2 and insn.ops[0].kind == 'r' and not insn.ops[1].mods:
++        if len(insn.ops) == 2 or (insn.ops[2].kind == 'i' and insn.ops[2].value == 0xf):
++            if insn.ops[1].kind == 'i':
++                e.const_regs[insn.ops[0].n] = insn.ops[1].value
++            elif insn.ops[1].kind == 'r' and insn.ops[1].n in e.const_regs_before:
++                e.const_regs[insn.ops[0].n] = e.const_regs_before[insn.ops[1].n]
+     return False
+ 
+ 
+ def statements(e, insn):
+     if insn.name in ('nop', 'depbar'):
+         return []
+-    e.handles_before = dict(e.handles)  # a texture instruction may write over its own handle register
++    e.handles_before = {r: dict(d) for r, d in e.handles.items()}  # a texture instruction may write over its own handle register
++    e.const_regs_before = dict(e.const_regs)
+     if handle_step(e, insn):
+         return []
+     if insn.name == 'kil':
+@@ -142,6 +212,8 @@ class Translation(mx_ops.Emit):
+         self.textures = {}
+         self.mipcounts = set()  # texture slots whose level count a txq reads, through a mipcount_<sampler> uniform
+         self.handles = {}
++        self.const_regs = {}
++        self.const_regs_before = {}
+         self.attrs, self.outputs = set(), set()
+         self.inputs = {}
+         self.uses_ldg = self.uses_stg = self.uses_brx = self.uses_shared = False
+@@ -236,6 +308,7 @@ def body(e, shader):
+         if states is not None and b not in states:
+             continue  # nothing leads here
+         reachable.append(b)
++        e.const_regs.clear()
+         stack = states[b] if states is not None else ()
+         inner = []
+         jump = None
+@@ -438,29 +511,34 @@ def translate(code_path, optimize=True):
+         compute_meta, compute_decl = mx_compute.declarations(e)
+         meta += compute_meta
+         decl = decl[:2] + compute_decl + decl[2:]
+-    elif shader.stage == 'vertex':
+-        for n in sorted(e.attrs):
+-            meta.append('//! attr %d' % n)
+-            decl += ['#ifndef AT%d' % n, '#define AT%d vec4' % n, '#define AU%d(v) floatBitsToUint(v)' % n, '#endif',
+-                     'layout(location=%d) in AT%d in_attr%d;' % (n, n, n)]
+-        for n in sorted(e.outputs):
+-            meta.append('//! out %d' % n)
+-            decl += ['#ifndef VT%d' % n, '#define VQ%d' % n, '#define VT%d vec4' % n, '#define VW%d(u) uintBitsToFloat(u)' % n, '#endif',
+-                     'layout(location=%d) VQ%d out VT%d v_attr%d;' % (n, n, n, n)]
+-            start.append('v_attr%d = VW%d(uvec4(0u, 0u, 0u, 0x3f800000u));' % (n, n))
+-        decl += ['#ifndef VS_EXTRA_DECL', '#define VS_EXTRA_DECL', '#define VS_EXTRA_INIT', '#endif', 'VS_EXTRA_DECL']
+-        start = ['VS_EXTRA_INIT', 'gl_Position = vec4(0.0, 0.0, 0.0, 1.0);'] + start
+     else:
+-        for n, flat in sorted(e.inputs.items()):
+-            meta.append('//! in %d %s' % (n, 'flat' if flat else 'smooth'))
+-            decl.append('layout(location=%d) %s v_attr%d;' % (n, 'flat in uvec4' if flat else 'in vec4', n))
+-        for n in mixed:
+-            e.notes.append('attribute %d is read both flat and interpolated; it is interpolated' % n)
+-        out_meta, out_decl, finish = outputs(e, shader)
+-        meta += out_meta
+-        decl += out_decl
+-        if shader.kills or any(x.name == 'kil' for x in shader.insns):
+-            meta.append('//! discard')
++        if e.images:
++            img_meta, img_decl = mx_compute.image_declarations(e)
++            meta += img_meta
++            decl += img_decl
++        if shader.stage == 'vertex':
++            for n in sorted(e.attrs):
++                meta.append('//! attr %d' % n)
++                decl += ['#ifndef AT%d' % n, '#define AT%d vec4' % n, '#define AU%d(v) floatBitsToUint(v)' % n, '#endif',
++                         'layout(location=%d) in AT%d in_attr%d;' % (n, n, n)]
++            for n in sorted(e.outputs):
++                meta.append('//! out %d' % n)
++                decl += ['#ifndef VT%d' % n, '#define VQ%d' % n, '#define VT%d vec4' % n, '#define VW%d(u) uintBitsToFloat(u)' % n, '#endif',
++                         'layout(location=%d) VQ%d out VT%d v_attr%d;' % (n, n, n, n)]
++                start.append('v_attr%d = VW%d(uvec4(0u, 0u, 0u, 0x3f800000u));' % (n, n))
++            decl += ['#ifndef VS_EXTRA_DECL', '#define VS_EXTRA_DECL', '#define VS_EXTRA_INIT', '#endif', 'VS_EXTRA_DECL']
++            start = ['VS_EXTRA_INIT', 'gl_Position = vec4(0.0, 0.0, 0.0, 1.0);'] + start
++        else:
++            for n, flat in sorted(e.inputs.items()):
++                meta.append('//! in %d %s' % (n, 'flat' if flat else 'smooth'))
++                decl.append('layout(location=%d) %s v_attr%d;' % (n, 'flat in uvec4' if flat else 'in vec4', n))
++            for n in mixed:
++                e.notes.append('attribute %d is read both flat and interpolated; it is interpolated' % n)
++            out_meta, out_decl, finish = outputs(e, shader)
++            meta += out_meta
++            decl += out_decl
++            if shader.kills or any(x.name == 'kil' for x in shader.insns):
++                meta.append('//! discard')
+     for space in ('c0', 'c2'):
+         offs = sorted(off for s, off in e.driver_reads if s == space)
+         if offs:
+@@ -476,7 +554,7 @@ def translate(code_path, optimize=True):
+         local.append('bool cc_z = false, cc_s = false, cc_c = false;')
+     text = meta + ['#version 320 es'] + decl + ['void main() {'] + ['\t' + s for s in start + local + main + finish] + ['}', '']
+     out = '\n'.join(text)
+-    return mx_short.shorten(code_path, mx_opt.optimize_glsl(out)) if optimize else out
++    return mx_structure.structure_glsl(mx_short.shorten(code_path, mx_opt.optimize_glsl(out))) if optimize else out
+ 
+ 
+ def main(argv):
+diff --git a/tools/shader/mx_compute.py b/tools/shader/mx_compute.py
+index 4fc569da674e23ee45efbd510dc063f164b0627e..4c004fa05962086be67fed4cd72b0c3e0d69b83c 100644
+--- a/tools/shader/mx_compute.py
++++ b/tools/shader/mx_compute.py
+@@ -69,6 +69,17 @@ def op_atom(e, i):
+     return e.set_reg(d, call)
+ 
+ 
++def op_red(e, i):
++    """Reduction (atomic without return value) on a storage buffer."""
++    mem, src = i.ops[:2]
++    if mem.kind != 'm' or mem.space != 'g' or mem.reg is None:
++        raise Unsupported(i.text)
++    name = atomic_of(i)
++    e.atomics.add(name)
++    e.uses_ldg = e.uses_stg = True
++    return ['g_%s(%s + %du, %s);' % (name, e.reg(mem.reg), mem.off & 0xffffffff, e.u(src))]
++
++
+ def op_vote(e, i):
+     d, pred_dst, pred = i.ops[:3]
+     if not i.has('all') and not i.has('any'):
+@@ -100,7 +111,8 @@ def op_sust(e, i):
+     if len(kinds) != 1 or not i.has('p') or not i.has('rgba') or not i.has('ign') or len(i.ops) != 3:
+         raise Unsupported(i.text)
+     where, value, handle = i.ops
+-    offsets = e.handles_before.get(handle.n) if handle.kind == 'r' else None
++    d = e.handles_before.get(handle.n) if handle.kind == 'r' else None
++    offsets = (d.get(i.pred) or d.get(None)) if d else None
+     if where.kind != 'm' or where.reg is None or where.off or not offsets or len(offsets) != 1:
+         raise Unsupported('image handle: ' + i.text)
+     off = next(iter(offsets))
+@@ -117,13 +129,8 @@ def op_sust(e, i):
+     return ['imageStore(%s, ivec%d(%s), IW_%s(uvec4(%s)));' % (name, count, at, name, color)]
+ 
+ 
+-def declarations(e):
+-    """Metadata lines and GLSL declarations of a compute shader's own things."""
+-    shader = e.shader
+-    meta = ['//! local %d %d %d' % shader.local]
+-    text = ['layout(local_size_x = %d, local_size_y = %d, local_size_z = %d) in;' % shader.local]
+-    if e.uses_shared:
+-        text.append('shared uint sh_[%d];' % max(shader.shared_bytes // 4, 1))
++def image_declarations(e):
++    meta, text = [], []
+     for unit, (slot, (name, kind)) in enumerate(sorted(e.images.items())):
+         meta.append('//! image %s %s %d' % (name, kind, slot))
+         # The runtime defines IF_<name> (the format) and IW_<name> (bits to the image's texel type) to suit
+@@ -133,3 +140,14 @@ def declarations(e):
+                  # OpenGL ES fixes an image's unit here: the runtime binds the images in this order.
+                  'layout(IF_%s, binding = %d) writeonly uniform highp IT_%s %s;' % (name, unit, name, name)]
+     return meta, text
++
++
++def declarations(e):
++    """Metadata lines and GLSL declarations of a compute shader's own things."""
++    shader = e.shader
++    meta = ['//! local %d %d %d' % shader.local]
++    text = ['layout(local_size_x = %d, local_size_y = %d, local_size_z = %d) in;' % shader.local]
++    if e.uses_shared:
++        text.append('shared uint sh_[%d];' % max(shader.shared_bytes // 4, 1))
++    img_meta, img_text = image_declarations(e)
++    return meta + img_meta, text + img_text
+diff --git a/tools/shader/mx_more.py b/tools/shader/mx_more.py
+index 865a5b283697aa17ab2146a513fd4669670a9588..2ed90663a03984d6d5eed5e17ead6ac20f52cdc3 100644
+--- a/tools/shader/mx_more.py
++++ b/tools/shader/mx_more.py
+@@ -56,9 +56,55 @@ def op_i2f(e, i):
+ def op_i2i(e, i):
+     d, a = i.ops[:2]
+     kinds = [f for f in i.flags if f in INT_TYPES]
+-    if kinds not in (['s32', 's32'], ['u32', 'u32']) or i.has('sat'):
++    if len(kinds) != 2:
+         raise Unsupported(i.text)
+-    value = e.u(a)
++    dst_t, src_t = kinds
++    dst_bits, src_bits = int(dst_t[1:]), int(src_t[1:])
++    dst_s, src_s = dst_t[0] == 's', src_t[0] == 's'
++    if dst_t == src_t and dst_bits == 32 and not i.has('sat'):
++        value = e.u(a)
++    else:
++        sign_mods = a.mods & {'abs', 'neg'}
++        if src_bits < 32 and sign_mods:
++            a.mods = a.mods - sign_mods
++            raw = e.u(a)
++            a.mods = a.mods | sign_mods
++            val = 'bitfieldExtract(int(%s), 0, %d)' % (raw, src_bits) if src_s else 'int(%s & 0x%xu)' % (raw, (1 << src_bits) - 1)
++            if 'abs' in sign_mods:
++                val = 'abs(%s)' % val
++            if 'neg' in sign_mods:
++                val = '(-%s)' % val
++            raw = 'uint(%s)' % val
++            src_s = True
++        else:
++            raw = e.u(a)
++            if src_bits < 32:
++                raw = 'uint(bitfieldExtract(int(%s), 0, %d))' % (raw, src_bits) if src_s else '(%s & 0x%xu)' % (raw, (1 << src_bits) - 1)
++        if i.has('sat'):
++            if src_s:
++                if dst_s:
++                    if dst_bits == 32:
++                        value = raw
++                    else:
++                        lo, hi = -(1 << (dst_bits - 1)), (1 << (dst_bits - 1)) - 1
++                        value = 'uint(clamp(int(%s), %d, %d))' % (raw, lo, hi)
++                else:
++                    if dst_bits == 32:
++                        value = 'uint(max(int(%s), 0))' % raw
++                    else:
++                        value = 'uint(clamp(int(%s), 0, %d))' % (raw, (1 << dst_bits) - 1)
++            else:
++                if dst_s:
++                    value = 'min(%s, 0x%xu)' % (raw, (1 << (dst_bits - 1)) - 1)
++                else:
++                    value = raw if dst_bits == 32 else 'min(%s, 0x%xu)' % (raw, (1 << dst_bits) - 1)
++        else:
++            if dst_bits == 32:
++                value = raw
++            elif dst_s:
++                value = 'uint(bitfieldExtract(int(%s), 0, %d))' % (raw, dst_bits)
++            else:
++                value = '(%s & 0x%xu)' % (raw, (1 << dst_bits) - 1)
+     if i.has('cc'):
+         return ['{ uint v_ = %s;' % value] + e.set_reg(d, 'v_') + flags_from(e, i, 'v_') + ['}']
+     return e.set_reg(d, value)
+@@ -127,7 +173,15 @@ def op_ipa(e, i):
+         value = 'U(gl_FragCoord.%s)' % 'xyzw'[off >> 2 & 3]
+     elif GENERIC_FIRST <= off < GENERIC_END:
+         n, c = generic(off)
+-        value = 'v_attr%d.%s' % (n, c) if e.inputs[n] else 'U(v_attr%d.%s)' % (n, c)
++        if e.inputs[n]:
++            value = 'v_attr%d.%s' % (n, c)
++        elif not i.has('pass'):
++            value = 'U(v_attr%d.%s)' % (n, c)  # times the 1 / a[0x7c] it is given: what a smooth input is already
++        elif e.shader.imap[n] >> 2 * (off >> 2 & 3) & 3 == 2:
++            # Perspective without that factor is the attribute over w: the shader multiplies by w itself.
++            value = 'U(v_attr%d.%s * gl_FragCoord.w)' % (n, c)
++        else:
++            raise Unsupported('interpolation without perspective: ' + i.text)
+     elif off == 0x3fc:
+         value = '(gl_FrontFacing ? 0xffffffffu : 0u)'
+     elif off in (0x2e0, 0x2e4):
+diff --git a/tools/shader/mx_ops.py b/tools/shader/mx_ops.py
+index a26dac7dce111bdcbdc7337f1ad070616bafc336..585be44daaa62b0b41c4e3eb3820e589de831d55 100644
+--- a/tools/shader/mx_ops.py
++++ b/tools/shader/mx_ops.py
+@@ -241,6 +241,39 @@ def op_imnmx(e, i):
+     return e.set_reg(d, 'uint(%s)' % value)
+ 
+ 
++def op_vmnmx(e, i):
++    w = i.word
++    dst = w & 0xff
++    srcA = (w >> 8) & 0xff
++    srcB = (w >> 20) & 0xff
++    srcC = (w >> 39) & 0xff
++    mx = (w >> 56) & 1
++    dst_signed = (w >> 54) & 1
++    sec_op = (w >> 51) & 7
++    is_regB = (w >> 50) & 1
++    b_signed = (w >> 49) & 1
++    a_signed = (w >> 48) & 1
++    cc = (w >> 47) & 1
++    a_width = (w >> 36) & 7
++    b_width = (w >> 28) & 7
++    if not (is_regB == 1 and cc == 0 and a_width == 6 and b_width == 6
++            and a_signed == b_signed == dst_signed and sec_op in (5, 6, 7)):
++        raise Unsupported(i.text)
++    reg = lambda n: '0u' if n == 255 else e.reg(n)
++    op1 = 'max' if mx else 'min'
++    if dst_signed:
++        a, b, c = 'int(%s)' % reg(srcA), 'int(%s)' % reg(srcB), 'int(%s)' % reg(srcC)
++        val = '%s(%s, %s)' % (op1, a, b)
++        if sec_op in (5, 6):
++            val = '%s(%s, %s)' % ('min' if sec_op == 5 else 'max', val, c)
++        return e.set_reg_at(dst, 'uint(%s)' % val)
++    a, b, c = reg(srcA), reg(srcB), reg(srcC)
++    val = '%s(%s, %s)' % (op1, a, b)
++    if sec_op in (5, 6):
++        val = '%s(%s, %s)' % ('min' if sec_op == 5 else 'max', val, c)
++    return e.set_reg_at(dst, val)
++
++
+ def op_fcmp(e, i):
+     d, a, b, c = i.ops[:4]
+     return e.set_reg(d, '%s ? %s : %s' % (float_compare(e, i, e.f(c), '0.0'), e.u(a), e.u(b)))
+diff --git a/tools/shader/mx_parse.py b/tools/shader/mx_parse.py
+index fd998e96350e5ea26f2ad2473bba0b5fe512fc0d..65639eb89ae22bdb02c6284d2a0a93f616cc2019 100644
+--- a/tools/shader/mx_parse.py
++++ b/tools/shader/mx_parse.py
+@@ -10,7 +10,7 @@ import struct
+ import subprocess
+ 
+ HERE = os.path.dirname(os.path.abspath(__file__))
+-ENVYDIS = os.path.join(HERE, '..', '..', 'third_party', 'envytools', 'envytools-master', 'build-dis', 'envydis')
++ENVYDIS = os.environ.get('ENVYDIS') or os.path.join(HERE, '..', '..', 'third_party', 'envytools', 'envytools-master', 'build-dis', 'envydis')
+ BUILD_HINT = """envydis, the disassembler the translator reads shaders with, is not at
+   %s
+ Unpack https://github.com/envytools/envytools there (its directory must be named envytools-master) and, with flex, bison
+@@ -163,9 +163,9 @@ class Shader:
+             word = int(m.group(3), 16) << 32 | int(m.group(2), 16)
+             name = text.split()
+             name = [t for t in name if t != 'not' and not t.startswith('$p')]
+-            if name and name[0] in HALF_OPS:
+-                # Half-precision pairs: envydis prints their operand forms in an order parse_line cannot take
+-                # apart, so the instruction keeps its encoding and mx_half decodes the fields itself.
++            if name and name[0] in RAW_OPS:
++                # Half-precision pairs and vmnmx: envydis prints their operand forms in an order parse_line cannot take
++                # apart (or mis-decodes vmnmx), so the instruction keeps its encoding and the handler decodes the fields.
+                 insn = Insn(int(m.group(1), 16), text)
+                 insn.name = name[0]
+                 insn.word = word
+@@ -174,6 +174,8 @@ class Shader:
+                     insn.pred = (guard & 7, bool(guard & 8))
+                 elif guard & 8:
+                     raise Unsupported('never-executed instruction: ' + text)
++                if name[0] == 'vmnmx':
++                    insn.ops = [Operand('r', n=word & 0xff)]
+                 insns.append(insn)
+                 continue
+             insn = parse_line(int(m.group(1), 16), text)
+@@ -187,6 +189,7 @@ class Shader:
+ 
+ 
+ HALF_OPS = {'hadd2', 'hmul2', 'hfma2', 'hsetp2', 'hset2', 'hadd2_32i', 'hmul2_32i', 'hfma2_32i'}
++RAW_OPS = HALF_OPS | {'vmnmx'}
+ 
+ TERMINATORS = {'bra', 'brx', 'sync', 'brk', 'exit', 'ret', 'cont'}
+ 
+@@ -208,9 +211,15 @@ def jump_table(shader, at, addrs):
+     if (x.ops[1].value + x.addr + 8) & 0xffffffff:
+         raise Unsupported('indirect branch that is not to a table entry: ' + x.text)
+     ordered = sorted(addrs)
+-    for back in range(at - 1, max(at - 96, -1), -1):
++    for back in range(at - 1, -1, -1):
+         y = insns[back]
+-        if y.ops and y.ops[0].kind == 'r' and y.ops[0].n == x.ops[0].n:
++        if y.name in ('lop', 'lea', 'shfl') and len(y.ops) > 1:
++            dst = y.ops[1]
++        elif y.name == 'lop3' and len(y.ops) >= 5:
++            dst = y.ops[-5]
++        else:
++            dst = y.ops[0] if y.ops else None
++        if dst is not None and dst.kind == 'r' and dst.n == x.ops[0].n:
+             if y.name != 'ld' or y.ops[1].kind != 'c' or y.ops[1].buf != 1 or y.ops[1].reg is None or y.pred is not None:
+                 break
+             targets, off = [], y.ops[1].off
+diff --git a/tools/shader/mx_structure.py b/tools/shader/mx_structure.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..7b40d4fcfdca6a55e26721ee7290a066fa479b0a
+--- /dev/null
++++ b/tools/shader/mx_structure.py
+@@ -0,0 +1,277 @@
++#!/usr/bin/env python3
++"""Turns the dispatch loop of a translated fragment shader into the branches and loops it stands for.
++
++A program with loops comes out of maxwell2glsl.py as `for (...) { if (pc == 0) {...} if (pc == 1) {...} ... }`. A GPU
++runs every one of those tests for every pixel, and its compiler sees one loop with everything in it: on Adreno the lit
++shaders cost about a quarter more GPU time that way. Here the blocks become a flow graph again. Each loop gets
++one block that follows it, reached by `break`; what else its exits lead to is moved into it; branches meet where all
++their ways do. No block is written twice, and each runs under the conditions it ran under before. Whatever does not fit
++(jump tables, a graph that is not reducible, a condition that is not settled where it is read) keeps its dispatch loop.
++
++This is the last step: mx_opt's passes do not know `break`.
++"""
++import re
++
++import mx_opt
++from mx_opt import If, Loop, Raw, negate_cond
++
++CONTINUE, BREAK = 'continue', 'break'  # where an edge leads that goes to the head of the loop, or out of it
++NOTE = '//! note dispatch-loop\n'
++
++
++class Unstructured(Exception):
++    pass
++
++
++def _mentions(stmts, pattern):
++    texts = []
++    mx_opt._collect_all_raw_texts(stmts, texts)
++    return any(re.search(pattern, t) for t in texts)
++
++
++def _read_blocks(loop):
++    """{number: (statements, condition or None, successors)} of a dispatch loop."""
++    blocks = {}
++    for st in loop.body:
++        m = isinstance(st, If) and st.else_body is None and re.match(r'^pc == (\d+)$', st.cond)
++        if not m:
++            raise Unstructured('something outside the blocks')
++        body = list(st.then_body)
++        jumps = [i for i, x in enumerate(body) if isinstance(x, Raw) and x.text.startswith('pc = ')]
++        if len(jumps) != 1:
++            raise Unstructured('a block with other than one jump')
++        jump = body.pop(jumps[0]).text
++        if _mentions(body, r'\bpc\b'):
++            raise Unstructured('pc is used elsewhere')
++        always = re.match(r'^pc = (\d+);$', jump)
++        either = re.match(r'^pc = (.+) \? (\d+) : (\d+);$', jump)
++        if always:
++            blocks[int(m.group(1))] = (body, None, [int(always.group(1))])
++        elif either:
++            cond, a, b = either.group(1), int(either.group(2)), int(either.group(3))
++            names = set(re.findall(r'\b(?:p\d+|cc_\w)\b', cond))
++            if re.sub(r'\b(?:p\d+|cc_\w|true|false)\b|[!()&|=^ ]', '', cond):
++                raise Unstructured('a condition of more than flags')
++            # The condition is read at the end of the block: nothing after the jump may have changed it.
++            if any(_mentions(body[jumps[0]:], r'\b%s\s*=[^=]' % n) for n in names):
++                raise Unstructured('a condition changes after its jump')
++            blocks[int(m.group(1))] = (body, cond, [a, b] if a != b else [a])
++        else:
++            raise Unstructured('a computed jump')
++    return blocks
++
++
++class _Graph:
++    def __init__(self, blocks, end):
++        self.blocks, self.end = blocks, end
++        self.succ = {b: blocks[b][2] for b in blocks}
++        self.succ[end] = []
++        order, seen, work = [], {0}, [(0, iter(self.succ[0]))]
++        while work:
++            b, rest = work[-1]
++            for t in rest:
++                if t not in self.succ:
++                    raise Unstructured('a jump to no block')
++                if t not in seen:
++                    seen.add(t)
++                    work.append((t, iter(self.succ[t])))
++                    break
++            else:
++                order.append(b)
++                work.pop()
++        order.reverse()
++        self.order = order
++        self.rank = {b: i for i, b in enumerate(order)}
++        self.pred = {b: [] for b in order}
++        for b in order:
++            for t in self.succ[b]:
++                self.pred[t].append(b)
++        ends, work = set(), [end] if end in self.pred else []
++        while work:
++            b = work.pop()
++            if b not in ends:
++                ends.add(b)
++                work += self.pred[b]
++        if len(ends) != len(order):
++            raise Unstructured('a block that never gets to the end')
++        self.dom = {b: set(order) for b in order}
++        self.dom[0] = {0}
++        changed = True
++        while changed:
++            changed = False
++            for b in order[1:]:
++                new = set.intersection(*[self.dom[p] for p in self.pred[b]]) | {b}
++                if new != self.dom[b]:
++                    self.dom[b], changed = new, True
++        self.loops = {}  # head: the blocks of the loop
++        for b in order:
++            for t in self.succ[b]:
++                if t in self.dom[b]:
++                    body, work = self.loops.setdefault(t, {t}), [b]
++                    while work:
++                        x = work.pop()
++                        if x not in body:
++                            body.add(x)
++                            work += self.pred[x]
++                elif self.rank[t] <= self.rank[b]:
++                    raise Unstructured('not reducible')
++
++    def exits(self, head):
++        inside = self.loops[head]
++        return {t for b in inside for t in self.succ[b] if t not in inside}
++
++    def follow(self, head, outer, outer_follow):
++        """The block that comes after a loop: the first one every way out of it leads to."""
++        exits = self.exits(head)
++        if not exits:
++            raise Unstructured('a loop without an end')
++        if len(exits) == 1:
++            return next(iter(exits))
++        known = {}
++
++        def after(b):
++            if b not in known:
++                if b in (outer, outer_follow, self.end):
++                    known[b] = {b}
++                else:
++                    ways = self.exits(b) if b in self.loops else [t for t in self.succ[b] if t not in self.dom[b]]
++                    if not ways:
++                        raise Unstructured('a way out of a loop that only goes back')
++                    known[b] = set.intersection(*[after(t) for t in ways]) | {b}
++            return known[b]
++
++        common = set.intersection(*[after(t) for t in exits])
++        if not common:
++            raise Unstructured('a loop whose ways out do not meet')
++        found = min(common, key=self.rank.get)
++        if found == outer:
++            raise Unstructured('a loop followed by the head of the next one')
++        return found
++
++
++class _Writer:
++    def __init__(self, graph):
++        self.g, self.done = graph, set()
++
++    def region(self, entry, nodes, head, follow):
++        """The statements of `nodes`: the body of the loop at `head`, or the whole program if that is None."""
++        g = self.g
++        inner = {}  # head of a loop directly in here: (its blocks and what its exits run before they meet, the block after)
++        for h in sorted(g.loops, key=lambda h: -len(g.loops[h])):
++            if h not in nodes or h == head or any(h in body for body, _ in inner.values()):
++                continue
++            after = g.follow(h, head, follow)
++            tail, work = set(), [t for t in g.exits(h) if t != after]
++            while work:
++                x = work.pop()
++                if x in tail or x == after:
++                    continue
++                if x not in nodes or h not in g.dom[x]:
++                    raise Unstructured('a way out of a loop that others share')
++                tail.add(x)
++                work += g.succ[x]
++            inner[h] = (g.loops[h] | tail, after)
++        owner = {x: h for h, (body, _) in inner.items() for x in body}
++        top = sorted((b for b in nodes if owner.get(b, b) == b), key=lambda b: -g.rank[b])
++
++        def ways(b):
++            out = []
++            for t in [inner[b][1]] if b in inner else g.succ[b]:
++                t = CONTINUE if head is not None and t == head else BREAK if t == follow else t
++                if t not in out:
++                    out.append(t)
++            return out
++
++        # The blocks that can still reach the end of this region without leaving it.
++        stays = {CONTINUE: True, BREAK: head is None}
++        for b in top:
++            if any(t not in stays for t in ways(b)):
++                raise Unstructured('an edge out of its region')
++            stays[b] = any(stays[t] for t in ways(b))
++        last = CONTINUE if head is not None else BREAK
++
++        def meets(blocks, ways_of, end):
++            known = {end: {end}}
++            for b in blocks:
++                known[b] = set.intersection(*[known[t] for t in ways_of(b)]) | {b}
++            return known
++
++        meet = {True: meets([b for b in top if stays[b]], lambda b: [t for t in ways(b) if stays[t]], last)}
++        meet[False] = meets([b for b in top if not stays[b]], ways, BREAK) if head is not None else {}
++
++        def write(b, stop, staying):
++            out = []
++            while b != stop:
++                if b == BREAK and head is not None:
++                    return out + [Raw('break;')]
++                if b == CONTINUE or b in self.done:
++                    raise Unstructured('a block needed twice')
++                if b in inner:
++                    body, after = inner[b]
++                    out.append(Loop('for (int n_ = 0; n_ < 65536; n_++)', self.region(b, body, b, after)))
++                    b = ways(b)[0]
++                    continue
++                self.done.add(b)
++                body, cond, _ = g.blocks[b]
++                out += body
++                to = ways(b)
++                if len(to) == 1:
++                    b = to[0]
++                    continue
++                yes, no = to
++                if staying and stays[yes] != stays[no]:  # one way leaves the loop
++                    if stays[no]:
++                        out.append(If(cond, write(yes, None, False), None))
++                        b = no
++                    else:
++                        out.append(If(negate_cond(cond), write(no, None, False), None))
++                        b = yes
++                    continue
++                met = min(meet[staying][yes] & meet[staying][no], key=lambda x: g.rank.get(x, len(g.rank)))
++                then = write(yes, met, staying) if yes != met else []
++                other = write(no, met, staying) if no != met else []
++                if then:
++                    out.append(If(cond, then, other or None))
++                elif other:
++                    out.append(If(negate_cond(cond), other, None))
++                b = met
++            return out
++
++        return write(entry, last, stays[entry])
++
++
++def structure(stmts):
++    """The statements of main() without their dispatch loop; raises Unstructured where that cannot be done."""
++    at = [i for i, s in enumerate(stmts) if isinstance(s, Loop) and 'pc !=' in s.header]
++    if len(at) != 1:
++        raise Unstructured('other than one dispatch loop')
++    loop = stmts[at[0]]
++    end = int(re.search(r'pc != (\d+)', loop.header).group(1))
++    blocks = _read_blocks(loop)
++    before = [s for s in stmts[:at[0]] if not (isinstance(s, Raw) and s.text == 'int pc = 0;')]
++    if 0 not in blocks or end in blocks or _mentions(before + stmts[at[0] + 1:], r'\bpc\b'):
++        raise Unstructured('pc is used outside the loop')
++    graph = _Graph(blocks, end)
++    writer = _Writer(graph)
++    inside = {b for b in graph.order if b != end}
++    out = writer.region(0, inside, None, end)
++    if writer.done != inside:
++        raise Unstructured('a block left out')
++    return before + out + stmts[at[0] + 1:]
++
++
++def structure_glsl(text):
++    """A fragment shader's text without its dispatch loop, or the text as it is."""
++    if NOTE not in text or '//! stage fragment\n' not in text:
++        return text
++    m = re.search(r'^void main\(\) \{\n(.*?)\n\}\s*$', text, re.S | re.M)
++    if not m:
++        return text
++    lines = []
++    for line in m.group(1).splitlines():
++        lines += ['}', 'else {'] if line.strip() == '} else {' else [line]  # as parse_stmts takes it
++    try:
++        stmts = structure(mx_opt.parse_stmts(lines, 0)[0])
++    except Unstructured:
++        return text
++    return text[:m.start()].replace(NOTE, '') + 'void main() {\n' + '\n'.join(mx_opt.emit_stmts(stmts)) + '\n}\n'
+diff --git a/tools/shader/mx_tex.py b/tools/shader/mx_tex.py
+index 3d49e987b5d74b202deb32e75d8843b4f1e17029..ba20e5f4032fdf87a9e31d7eadc09196c7525ec1 100644
+--- a/tools/shader/mx_tex.py
++++ b/tools/shader/mx_tex.py
+@@ -10,7 +10,7 @@ TEXTURE_WORDS, SAMPLER_WORDS, WORDS_END = 0x168, 0x568, 0x968
+ SAMPLER_TYPES = {'1d': 'sampler2D', '2d': 'sampler2D', '3d': 'sampler3D', 'cube': 'samplerCube', '2darray': 'sampler2DArray',
+                  'cubearray': 'samplerCubeArray', '2dshadow': 'sampler2DShadow', '2darrayshadow': 'sampler2DArrayShadow',
+                  'cubeshadow': 'samplerCubeShadow', '2dms': 'sampler2DMS'}
+-COORDS = {'t1d': 1, 't2d': 2, 't3d': 3, 'tcube': 3}
++COORDS = {'t1d': 1, 't2d': 2, 't3d': 3, 'tcube': 3, 'a2d': 2}
+ 
+ 
+ def slots_of(offsets):
+@@ -39,7 +39,8 @@ def sampler_name(e, texture, sampler, kind):
+ 
+ 
+ def handle_of(e, i, reg):
+-    offsets = e.handles_before.get(reg)
++    d = e.handles_before.get(reg)
++    offsets = (d.get(i.pred) or d.get(None)) if d else None
+     if not offsets:
+         raise Unsupported('texture handle in r%d is not built from the driver block right before: %s' % (reg, i.text))
+     return slots_of(offsets)
+@@ -49,7 +50,7 @@ def kind_of(i, shadow=False):
+     types = [f for f in i.flags if f in COORDS]
+     if len(types) != 1:
+         raise Unsupported(i.text)
+-    kind = {'t1d': '1d', 't2d': '2d', 't3d': '3d', 'tcube': 'cube'}[types[0]]
++    kind = {'t1d': '1d', 't2d': '2d', 't3d': '3d', 'tcube': 'cube', 'a2d': '2darray'}[types[0]]
+     if i.has('array'):
+         if kind not in ('2d', 'cube'):
+             raise Unsupported(i.text)
+@@ -79,12 +80,14 @@ def op_tex(e, i):
+     mask = i.ops[-1].value
+     modes = [f for f in i.flags if f in ('lz', 'lb', 'll', 'lba', 'lla')]
+     mode = modes[0] if modes else None
+-    if mode in ('lba', 'lla') or i.has('aoffi') or i.has('ndv'):
++    if mode in ('lba', 'lla') or i.has('ndv'):
+         raise Unsupported(i.text)
+     shadow = i.has('dc')
+     kind, count = kind_of(i, shadow)
+     if kind == '1d':
+         raise Unsupported('filtered 1D texture: ' + i.text)
++    if i.has('aoffi') and (shadow or kind != '2d'):
++        raise Unsupported(i.text)
+     texture, sampler = handle_of(e, i, param.n)
+     name = sampler_name(e, texture, sampler, kind)
+     at = param.n + 1
+@@ -95,6 +98,11 @@ def op_tex(e, i):
+     reference = None
+     if shadow:
+         reference = 'F(%s)' % e.reg(at)
++        at += 1
++    off_reg = None
++    if i.has('aoffi'):
++        off_reg = at
++        at += 1
+     first = coord.n + (1 if i.has('array') else 0)
+     parts = ['F(%s)' % e.reg(first + c) for c in range(count)]
+     if i.has('array'):
+@@ -130,6 +138,26 @@ def op_tex(e, i):
+             else:
+                 raise Unsupported(i.text)
+             call = 'vec4(vec3(%s), 1.0)' % call
++    elif off_reg is not None:
++        val = e.const_regs_before.get(off_reg)
++        if val is not None:
++            ox = (val & 0xf) - (16 if val & 0x8 else 0)
++            oy = ((val >> 4) & 0xf) - (16 if val & 0x80 else 0)
++            if mode is None:
++                call = 'textureOffset(%s, %s, ivec2(%d, %d))' % (name, where, ox, oy)
++            elif mode == 'lb':
++                call = 'textureOffset(%s, %s, ivec2(%d, %d), %s)' % (name, where, ox, oy, level)
++            else:
++                call = 'textureLodOffset(%s, %s, %s, ivec2(%d, %d))' % (name, where, '0.0' if mode == 'lz' else level, ox, oy)
++        else:
++            o = e.reg(off_reg)
++            shifted = '(%s + vec2(bitfieldExtract(int(%s), 0, 4), bitfieldExtract(int(%s), 4, 4)) / vec2(textureSize(%s, 0)))' % (where, o, o, name)
++            if mode is None:
++                call = 'texture(%s, %s)' % (name, shifted)
++            elif mode == 'lb':
++                call = 'texture(%s, %s, %s)' % (name, shifted, level)
++            else:
++                call = 'textureLod(%s, %s, %s)' % (name, shifted, '0.0' if mode == 'lz' else level)
+     elif mode is None:
+         call = 'texture(%s, %s)' % (name, where)
+     elif mode == 'lb':
+@@ -179,6 +207,11 @@ def op_tlds(e, i):
+             name, x, e.reg(coord.n + 1), o, o)
+     elif kind == '2d':
+         call = 'texelFetch(%s, ivec2(%s, int(%s)), 0)' % (name, x, e.reg(extra.n))
++    elif kind == '2darray':
++        if i.has('aoffi'):
++            raise Unsupported(i.text)
++        call = 'texelFetch(%s, ivec3(int(%s), int(%s), int(%s & 0xffffu)), 0)' % (
++            name, e.reg(extra.n), e.reg(extra.n + 1), e.reg(coord.n))
+     elif kind == '3d':
+         call = 'texelFetch(%s, ivec3(%s, int(%s), int(%s)), 0)' % (name, x, e.reg(coord.n + 1), e.reg(extra.n))
+     else:
+@@ -198,7 +231,7 @@ def op_tlds(e, i):
+ def op_tld4(e, i):
+     """Four neighbouring texels' one component, in the order textureGather gives them."""
+     letters = [f for f in i.flags if f in ('r', 'g', 'a')]
+-    if not i.has('b') or i.has('aoffi') or i.has('ptp') or i.has('dc') or i.has('array') or len(i.ops) < 5:
++    if not i.has('b') or i.has('ptp') or i.has('dc') or len(i.ops) < 5:
+         raise Unsupported(i.text)
+     # "b" is both the blue component and the bound-handle form; the form is always there, so two mean blue.
+     component = 'rga'.index(letters[0]) if letters else 2
+@@ -208,11 +241,26 @@ def op_tld4(e, i):
+         raise Unsupported(i.text)
+     d, coord, param = i.ops[:3]
+     kind, count = kind_of(i)
+-    if kind != '2d':
++    if kind not in ('2d', '2darray'):
+         raise Unsupported(i.text)
+     texture, sampler = handle_of(e, i, param.n)
+     name = sampler_name(e, texture, sampler, kind)
+-    call = 'textureGather(%s, vec2(F(%s), F(%s)), %d)' % (name, e.reg(coord.n), e.reg(coord.n + 1), component)
++    if kind == '2darray':
++        where = 'vec3(F(%s), F(%s), float(int(%s)))' % (e.reg(coord.n + 1), e.reg(coord.n + 2), e.reg(coord.n))
++    else:
++        where = 'vec2(F(%s), F(%s))' % (e.reg(coord.n), e.reg(coord.n + 1))
++    if i.has('aoffi'):
++        off_reg = param.n + 1
++        val = e.const_regs_before.get(off_reg)
++        if val is not None:
++            ox = (val & 0x3f) - (64 if val & 0x20 else 0)
++            oy = ((val >> 8) & 0x3f) - (64 if val & 0x2000 else 0)
++            call = 'textureGatherOffset(%s, %s, ivec2(%d, %d), %d)' % (name, where, ox, oy, component)
++        else:
++            o = e.reg(off_reg)
++            call = 'textureGatherOffset(%s, %s, ivec2(bitfieldExtract(int(%s), 0, 6), bitfieldExtract(int(%s), 8, 6)), %d)' % (name, where, o, o, component)
++    else:
++        call = 'textureGather(%s, %s, %d)' % (name, where, component)
+     return store_masked(e, d, i.ops[-1].value, name, call)
+ 
+ 
+diff --git a/tools/shader/test_translate.py b/tools/shader/test_translate.py
+index 9b1f9dc9670f236475bdac969bbfe1197804a28c..0334a27046aa21889af55382a9b9a6b9715908ed 100644
+--- a/tools/shader/test_translate.py
++++ b/tools/shader/test_translate.py
+@@ -5,6 +5,8 @@ Short programs written as envydis prints them are translated, then compiled as C
+ what is checked is where they go and what they compute, not how the text looks.
+ """
+ import os
++import random
++import re
+ import shutil
+ import subprocess
+ import sys
+@@ -14,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
+ sys.path.insert(0, HERE)
+ import maxwell2glsl
+ import mx_opt
++import mx_structure
+ from mx_parse import Unsupported, parse_line
+ 
+ C_HEAD = '''#include <stdbool.h>
+@@ -205,6 +208,105 @@ def test_small_group_gets_a_barrier_between_shared_store_and_load():
+ STUB = 'def translate(path, optimize=True):\n\treturn "%s"\n'
+ 
+ 
++def test_perspective_without_its_factor_is_divided_by_w():
++    program = Program('''
++        ipa pass $r2 a[0x7c] 0x0 0x0 0x1
++        mufu rcp $r2 $r2
++        ipa pass $r0 a[0xa0] 0x0 0x0 0x1
++        ipa $r1 a[0xa4] $r2 0x0 0x1
++        exit
++    ''')
++    program.imap = bytes([0, 0, 2 | 2 << 2]) + bytes(29)
++    e = maxwell2glsl.Translation(program)
++    e.inputs = {2: False}
++    text = '\n'.join(maxwell2glsl.body(e, program))
++    assert 'v_attr2.x * gl_FragCoord.w' in text, text  # the shader multiplies by w itself
++    assert 'v_attr2.y' in text and 'v_attr2.y *' not in text, text  # the factor makes it what a smooth input is
++    program.imap = bytes([0, 0, 3 | 2 << 2]) + bytes(29)
++    try:
++        maxwell2glsl.body(e, program)
++    except Unsupported:
++        return
++    raise AssertionError('linear interpolation went through as perspective')
++
++
++class Leave(Exception):
++    pass
++
++
++def walk(stmts, decide, path, limit):
++    """The blocks that structured statements run, each named by its statement "B<number>;"."""
++    for st in stmts:
++        if isinstance(st, mx_opt.Raw):
++            if st.text == 'break;':
++                raise Leave
++            path.append(int(st.text[1:-1]))
++            if len(path) == limit:
++                raise StopIteration
++        elif isinstance(st, mx_opt.If):
++            negated, flag = re.match(r'^(!?)\(*p(\d+)\)*$', st.cond).groups()
++            assert int(flag) == path[-1], 'a condition is read after another block has run'
++            walk(st.then_body if decide[len(path)] != bool(negated) else st.else_body or [], decide, path, limit)
++        else:
++            try:
++                while True:
++                    walk(st.body, decide, path, limit)
++            except Leave:
++                pass
++
++
++def test_structured_loops_run_the_same_blocks():
++    rng, structured, with_loops = random.Random(5), 0, 0
++    for _ in range(4000):
++        end = rng.randint(2, 9)
++        to = {}
++        for b in range(end):  # mostly forwards, or few graphs would have an end
++            to[b] = [rng.randint(0, b) if rng.random() < 0.2 else rng.randint(b + 1, end) for _ in range(rng.randint(1, 2))]
++        text = ['//! stage fragment', '//! note dispatch-loop', 'void main() {', '\tint pc = 0;', '\tfor (int n_ = 0; n_ < 65536 && pc != %d; n_++) {' % end]
++        for b, t in to.items():
++            jump = 'pc = %d;' % t[0] if len(t) == 1 else 'pc = p%d ? %d : %d;' % (b, t[0], t[1])
++            text += ['\t\tif (pc == %d) {' % b, '\t\t\tB%d;' % b, '\t\t\t' + jump, '\t\t}']
++        text = '\n'.join(text + ['\t}', '}', ''])
++        stmts, _ = mx_opt.parse_stmts(text.split('void main() {\n')[1][:-3].splitlines(), 0)
++        try:
++            stmts = mx_structure.structure(stmts)
++        except mx_structure.Unstructured:
++            assert mx_structure.structure_glsl(text) == text
++            continue
++        assert 'pc' not in mx_structure.structure_glsl(text)
++        structured += 1
++        with_loops += any(isinstance(st, mx_opt.Loop) for st in stmts)
++        for _ in range(12):
++            decide = [rng.random() < 0.5 for _ in range(100)]
++            expected, got, b = [], [], 0
++            while b != end and len(expected) < 80:
++                expected.append(b)
++                b = to[b][0 if decide[len(expected)] else -1]
++            try:
++                walk(stmts, decide, got, 80)
++            except StopIteration:
++                pass
++            assert got == expected, (to, expected, got)
++    assert structured > 1000 and with_loops > 300, (structured, with_loops)
++
++
++def test_a_condition_that_changes_after_its_jump_keeps_the_loop():
++    text = """//! stage fragment
++//! note dispatch-loop
++void main() {
++	int pc = 0;
++	for (int n_ = 0; n_ < 65536 && pc != 1; n_++) {
++		if (pc == 0) {
++			pc = p0 ? 0 : 1;
++			%s
++		}
++	}
++}
++"""
++    assert mx_structure.structure_glsl(text % 'p0 = false;') == text % 'p0 = false;'
++    assert 'break;' in mx_structure.structure_glsl(text % 'p1 = false;')
++
++
+ def test_translate_all_keeps_only_its_own_output():
+     with tempfile.TemporaryDirectory() as tmp:
+         tools, raw, glsl = (os.path.join(tmp, *d) for d in (('tools', 'shader'), ('raw',), ('glsl',)))
