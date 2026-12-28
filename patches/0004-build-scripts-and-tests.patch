@@ -4819,10 +4819,25 @@ index f36ba16..683308a 100644
 +	return failed != 0;
  }
 diff --git a/tests/unseencheck.c b/tests/unseencheck.c
-index 38f95c6..619f01f 100644
+index 38f95c6..aabdc70 100644
 --- a/tests/unseencheck.c
 +++ b/tests/unseencheck.c
-@@ -203,6 +203,28 @@ int main(void) {
+@@ -5,6 +5,14 @@
+ GlApi gl;
+ _Noreturn void rt_die(const char *fmt, ...) { (void)fmt; abort(); }
+ 
++static unsigned bind_fbo_calls;
++static GLuint last_bound_fbo = 999;
++static void fake_bind_fbo(GLenum target, GLuint fb) {
++	(void)target;
++	bind_fbo_calls++;
++	last_bound_fbo = fb;
++}
++
+ static Texture owners[8];
+ static GpuTexture textures[8];
+ static bool held; // the renderer holds storage for the textures that have a place
+@@ -203,6 +211,28 @@ int main(void) {
  		present(picture);
  	}
  	assert(evicted == 2 && last_evicted == &owners[3] && !drawn[still].owner && drawn[picture].owner);
@@ -4851,6 +4866,50 @@ index 38f95c6..619f01f 100644
  	evict_texture_fn = NULL;
  	held = false;
  
+@@ -241,5 +271,43 @@ int main(void) {
+ 	// Memory that is written no more gives its place back.
+ 	for (int frame = 0; frame <= COMPUTED_KEPT_FRAMES; frame++) present(0);
+ 	assert(!computed_count && !drawn[results].size);
++
++	// A compute dispatch that reads or stores to an attachment on the active FBO unbinds the FBO first
++	// (preventing Adreno TBDR feedback/unresolved-depth hazards after clear_unseen skips an intervening clear).
++	gl.BindFramebuffer = fake_bind_fbo;
++	Framebuffer active = {.fbo = 4};
++	active.name[TARGETS] = 32; // depth attachment gl32 on fbo=4
++	GpuTexture depth32 = {.name = 32}, other99 = {.name = 99};
++	DrawTextures cs_tex = {0};
++
++	// 1. Overlapping sampled texture unbinds FBO and marks DIRTY_TARGETS.
++	bind_fbo_calls = 0;
++	last_bound_fbo = 999;
++	current_framebuffer = &active;
++	dirty_state = 0;
++	cs_tex.texture[0][0] = &depth32;
++	G.diag_keep_fbo = false;
++	assert(dispatch_unbind_conflicting_fbo(NULL, 0, &cs_tex, 1));
++	assert(bind_fbo_calls == 1 && last_bound_fbo == 0 && !current_framebuffer && (dirty_state & DIRTY_TARGETS));
++
++	// 2. Non-overlapping textures/images leave the active FBO bound.
++	bind_fbo_calls = 0;
++	last_bound_fbo = 999;
++	current_framebuffer = &active;
++	dirty_state = 0;
++	cs_tex.texture[0][0] = &other99;
++	GpuTexture *img_list[1] = {&other99};
++	assert(!dispatch_unbind_conflicting_fbo(img_list, 1, &cs_tex, 1));
++	assert(bind_fbo_calls == 0 && current_framebuffer == &active && !(dirty_state & DIRTY_TARGETS));
++
++	// 3. diag keep_fbo disables the proactive unbind (for A/B testing).
++	cs_tex.texture[0][0] = &depth32;
++	G.diag_keep_fbo = true;
++	assert(!dispatch_unbind_conflicting_fbo(NULL, 0, &cs_tex, 1));
++	assert(bind_fbo_calls == 0 && current_framebuffer == &active && !(dirty_state & DIRTY_TARGETS));
++	G.diag_keep_fbo = false;
++	current_framebuffer = NULL;
++	gl.BindFramebuffer = NULL;
++
+ 	puts("unseencheck ok");
+ }
 diff --git a/tests/wboit_blend_check.c b/tests/wboit_blend_check.c
 new file mode 100644
 index 0000000..341505e
