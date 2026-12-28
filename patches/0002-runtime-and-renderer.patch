@@ -4857,7 +4857,7 @@ index 49c6d6a..4479dd6 100644
 +
  #endif
 diff --git a/runtime/gpu.c b/runtime/gpu.c
-index 9dc49e8..5a29455 100644
+index 9dc49e8..1a21fbe 100644
 --- a/runtime/gpu.c
 +++ b/runtime/gpu.c
 @@ -21,6 +21,7 @@
@@ -5147,6 +5147,15 @@ index 9dc49e8..5a29455 100644
  		int which = ring->target == GL_ARRAY_BUFFER ? 0 : ring->target == GL_UNIFORM_BUFFER ? 1 : 2;
  		prof.bytes[which] += size;
  		prof.takes[which]++;
+@@ -1391,7 +1501,7 @@ static const struct {
+ };
+ 
+ enum { SHADER_TEXTURES = 32, SHADER_UNIFORMS = 14, SHADER_STORAGE = 8, SHADER_IMAGES = 4 };
+-// Four bits for each texture of a stage (a TYPE_ and TEXTURE_IS_BUFFER), sixteen textures to a word.
++// Four bits for each texture of a stage (a TYPE_, TEXTURE_IS_BUFFER and TEXTURE_IN_ROWS), sixteen textures to a word.
+ enum { TYPE_WORDS = SHADER_TEXTURES / 16 };
+ static inline unsigned texture_type(const uint64_t *types, int i) { return types[i / 16] >> 4 * (i % 16) & 15; }
+ typedef struct {
 @@ -1484,6 +1594,8 @@ static void parse_meta(Shader *s, const char *line) {
  	else if (sscanf(line, "//! target %d", &a) == 1 && a >= 0 && a < TARGETS) s->targets |= 1u << a;
  }
@@ -5176,6 +5185,15 @@ index 9dc49e8..5a29455 100644
  	if (lprof) {
  		gpu_load_prof.shader_load_cnt++;
  		gpu_load_prof.shader_load_us += gpu_now_us() - t_sh;
+@@ -1543,7 +1661,7 @@ static Shader *shader(uint64_t id) {
+ 
+ // --- programs ---
+ 
+-enum { TYPE_FLOAT, TYPE_INT, TYPE_UINT, TEXTURE_IS_BUFFER = 4 };
++enum { TYPE_FLOAT, TYPE_INT, TYPE_UINT, TEXTURE_IS_BUFFER = 4, TEXTURE_IN_ROWS = 8 };
+ 
+ typedef struct {
+ 	uint64_t vertex, fragment;
 @@ -1571,7 +1689,7 @@ typedef struct {
  	uint32_t reserved;
  } ProgBinHeader;
@@ -5594,16 +5612,27 @@ index 9dc49e8..5a29455 100644
  	gl.DeleteShader(name);
  	return 0;
  }
-@@ -1700,7 +2166,7 @@ static GLuint compile(const Shader *s, const char *defines) {
+@@ -1700,15 +2166,16 @@ static GLuint compile(const Shader *s, const char *defines) {
  // What the shader's defaults (a sampler of floats, of the kind's own target) get wrong for the textures bound.
  static void texture_defines(Text *t, const Shader *s, const uint64_t *types) {
  	for (int i = 0; i < s->texture_count; i++) {
 -		if (s->textures[i].spill >= 0) continue;
 +		if (s->textures[i].spill != -1) continue;
  		unsigned type = texture_type(types, i) & 3;
- 		bool buffer = texture_type(types, i) & TEXTURE_IS_BUFFER;
- 		if (type == TYPE_FLOAT && !buffer) continue;
-@@ -1784,6 +2250,10 @@ static void build(Pipeline *p, bool kept_only) {
+-		bool buffer = texture_type(types, i) & TEXTURE_IS_BUFFER;
+-		if (type == TYPE_FLOAT && !buffer) continue;
++		bool buffer = texture_type(types, i) & TEXTURE_IS_BUFFER, in_rows = texture_type(types, i) & TEXTURE_IN_ROWS;
++		if (type == TYPE_FLOAT && !buffer && !in_rows) continue;
+ 		const char *name = s->textures[i].name, *prefix = type == TYPE_INT ? "i" : type == TYPE_UINT ? "u" : "";
+ 		text_add(t, "#define ST_%s %s%s\n#define TW_%s(v) %s(v)\n", name, prefix, buffer ? "samplerBuffer" : kinds[s->textures[i].kind].sampler, name,
+ 				 type == TYPE_FLOAT ? "floatBitsToUint" : "uvec4");
+ 		// Only a 1D texture is fetched through TF_: a row of a 2D texture, or a buffer's elements.
+ 		if (buffer) text_add(t, "#define TF_%s(i, lod) texelFetch(%s, i)\n", name, name);
++		else if (in_rows) text_add(t, "#define TF_%s(i, lod) texelFetch(%s, ivec2((i) & %d, (i) >> %d), 0)\n", name, name, BUFFER_ROW - 1, BUFFER_ROW_BITS);
+ 		else if (kinds[s->textures[i].kind].target == GL_TEXTURE_2D) text_add(t, "#define TF_%s(i, lod) texelFetch(%s, ivec2(i, 0), lod)\n", name, name);
+ 	}
+ }
+@@ -1784,6 +2251,10 @@ static void build(Pipeline *p, bool kept_only) {
  			char log[2048];
  			gl.GetProgramInfoLog(program, sizeof log, NULL, log);
  			fprintf(stderr, "gpu: shaders %016llx and %016llx do not link:\n%s\n", (unsigned long long)v->id, (unsigned long long)f->id, log);
@@ -5614,7 +5643,7 @@ index 9dc49e8..5a29455 100644
  			gl.DeleteProgram(program);
  			free(decl.text);
  			free(init.text);
-@@ -1808,13 +2278,13 @@ static void build(Pipeline *p, bool kept_only) {
+@@ -1808,13 +2279,13 @@ static void build(Pipeline *p, bool kept_only) {
  			GLuint block = gl.GetUniformBlockIndex(program, name);
  			if (block != GL_INVALID_INDEX) gl.UniformBlockBinding(program, block, (GLuint)(stage * SHADER_UNIFORMS + i));
  		}
@@ -5630,7 +5659,7 @@ index 9dc49e8..5a29455 100644
  			GLint location = gl.GetUniformLocation(program, s->textures[i].name);
  			if (location >= 0) gl.Uniform1i(location, unit);
  			unit++;
-@@ -1980,6 +2450,8 @@ static AttributeFormat attribute_format(int format) {
+@@ -1980,6 +2451,8 @@ static AttributeFormat attribute_format(int format) {
  typedef struct {
  	const SamplerState *state;
  	bool allow_compare;
@@ -5639,7 +5668,7 @@ index 9dc49e8..5a29455 100644
  	GLuint name;
  } SamplerObject;
  enum { SAMPLER_OBJECTS = 512 };
-@@ -1990,11 +2462,29 @@ static GLenum compare_func(unsigned func) {
+@@ -1990,11 +2463,29 @@ static GLenum compare_func(unsigned func) {
  	return func >= 1 && func <= 8 ? GL_NEVER + func - 1 : GL_ALWAYS;
  }
  
@@ -5672,7 +5701,7 @@ index 9dc49e8..5a29455 100644
  		if (!o->state) break;
  		if (probes == SAMPLER_OBJECTS) rt_die("gpu: more than %d samplers", SAMPLER_OBJECTS);
  		o = o + 1 == sampler_objects + SAMPLER_OBJECTS ? sampler_objects : o + 1;
-@@ -2004,9 +2494,17 @@ static GLuint sampler_object(const SamplerState *state, bool allow_compare) {
+@@ -2004,9 +2495,17 @@ static GLuint sampler_object(const SamplerState *state, bool allow_compare) {
  	static const GLenum wrap[] = {GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT, GL_MIRRORED_REPEAT, GL_MIRRORED_REPEAT, GL_CLAMP_TO_BORDER, GL_MIRRORED_REPEAT, GL_CLAMP_TO_EDGE};
  	o->state = state;
  	o->allow_compare = eff_compare;
@@ -5692,7 +5721,7 @@ index 9dc49e8..5a29455 100644
  	gl.SamplerParameteri(o->name, GL_TEXTURE_WRAP_S, (GLint)wrap[state->wrap[0] & 7]);
  	gl.SamplerParameteri(o->name, GL_TEXTURE_WRAP_T, (GLint)wrap[state->wrap[1] & 7]);
  	gl.SamplerParameteri(o->name, GL_TEXTURE_WRAP_R, (GLint)wrap[state->wrap[2] & 7]);
-@@ -2018,7 +2516,16 @@ static GLuint sampler_object(const SamplerState *state, bool allow_compare) {
+@@ -2018,7 +2517,16 @@ static GLuint sampler_object(const SamplerState *state, bool allow_compare) {
  	}
  	if (state->border_kind == BORDER_FLOAT) gl.SamplerParameterfv(o->name, GL_TEXTURE_BORDER_COLOR, state->border.f);
  	else gl.SamplerParameterIiv(o->name, GL_TEXTURE_BORDER_COLOR, state->border.i);
@@ -5710,7 +5739,7 @@ index 9dc49e8..5a29455 100644
  	return o->name;
  }
  
-@@ -2041,6 +2548,7 @@ static GLenum blend_factor(unsigned factor) {
+@@ -2041,6 +2549,7 @@ static GLenum blend_factor(unsigned factor) {
  	}
  }
  
@@ -5718,7 +5747,7 @@ index 9dc49e8..5a29455 100644
  static GLenum blend_equation(unsigned equation) {
  	static const GLenum equations[] = {GL_FUNC_ADD, GL_FUNC_ADD, GL_FUNC_SUBTRACT, GL_FUNC_REVERSE_SUBTRACT, GL_MIN, GL_MAX};
  	return equations[equation < 6 ? equation : 1];
-@@ -2258,6 +2766,13 @@ static void find_textures(const Shader *s, int slot, int stage, DrawTextures *ou
+@@ -2258,6 +2767,13 @@ static void find_textures(const Shader *s, int slot, int stage, DrawTextures *ou
  	memset(out->types[slot], 0, sizeof out->types[slot]);
  	for (int i = 0; i < s->texture_count; i++) {
  		const TextureUse *use = &s->textures[i];
@@ -5732,7 +5761,30 @@ index 9dc49e8..5a29455 100644
  		GpuTexture *g = NULL;
  		uint32_t handle = use->texture >= 0 && use->texture < TEXTURE_SLOTS ? S.textures[stage][use->texture] : NO_TEXTURE;
  		TextureView view = {0};
-@@ -2315,30 +2830,36 @@ static void find_textures(const Shader *s, int slot, int stage, DrawTextures *ou
+@@ -2274,9 +2790,10 @@ static void find_textures(const Shader *s, int slot, int stage, DrawTextures *ou
+ 				}
+ 			}
+ 		}
+-		// A 1D texture the game made over a buffer is a buffer texture here.
+-		bool buffer = g && g->target == GL_TEXTURE_BUFFER && kinds[use->kind].target == GL_TEXTURE_2D && use->sampler < 0;
+-		if (g && g->target != kinds[use->kind].target && !buffer) {
++		// A 1D texture the game made over a buffer is a buffer texture here, or has its elements in rows.
++		bool elements = g && (g->in_rows || g->target == GL_TEXTURE_BUFFER);
++		bool buffer = elements && kinds[use->kind].target == GL_TEXTURE_2D && use->sampler < 0;
++		if (g && !buffer && (elements || g->target != kinds[use->kind].target)) {
+ 			static bool said;
+ 			complain_once(&said, "a %s sampler is given a texture of GL target 0x%04x (format %d); it reads nothing", kinds[use->kind].name, g->target, g->format);
+ 			g = NULL;
+@@ -2297,7 +2814,7 @@ static void find_textures(const Shader *s, int slot, int stage, DrawTextures *ou
+ 				shadow_invalidate_active_tex();
+ 			}
+ 			if (g->integer) out->types[slot][i / 16] |= (uint64_t)(g->is_signed ? TYPE_INT : TYPE_UINT) << 4 * (i % 16);
+-			if (buffer) out->types[slot][i / 16] |= (uint64_t)TEXTURE_IS_BUFFER << 4 * (i % 16);
++			if (buffer) out->types[slot][i / 16] |= (uint64_t)(g->in_rows ? TEXTURE_IN_ROWS : TEXTURE_IS_BUFFER) << 4 * (i % 16);
+ 			want_max = g->max_level;
+ 			if (view.set & VIEW_LEVELS) {
+ 				int b = view.base_level - g->skipped_levels;
+@@ -2315,30 +2832,37 @@ static void find_textures(const Shader *s, int slot, int stage, DrawTextures *ou
  		out->max_level[slot][i] = (uint8_t)want_max;
  		uint32_t sampler = use->sampler >= 0 && use->sampler < SAMPLER_SLOTS ? S.samplers[stage][use->sampler] >> TEXTURE_ID_BITS : 0xfff;
  		const SamplerState *state = use->sampler < 0 ? NULL : nvn_lookup_sampler(S.queue->sampler_pool, sampler);
@@ -5759,7 +5811,8 @@ index 9dc49e8..5a29455 100644
 -			gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 16, g->buffer);
 -			if (16 < SSBO_BIND_SLOTS) GL.ssbo[16].buffer = ~0u;
 +		if (use->spill >= 15) {
-+			GLuint buf = (g && g->buffer) ? g->buffer : G.zero_ubo;
++			GLuint buf = gputex_elements(g);
++			if (!buf) buf = G.zero_ubo;
 +			gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, (GLuint)use->spill, buf);
 +			if ((unsigned)use->spill < SSBO_BIND_SLOTS) GL.ssbo[use->spill].buffer = ~0u;
  			continue;
@@ -5777,7 +5830,7 @@ index 9dc49e8..5a29455 100644
  			continue;
  		}
  		GLenum target = g ? g->target : (kinds[use->kind].target == GL_TEXTURE_2D ? GL_TEXTURE_2D : 0);
-@@ -2369,6 +2890,7 @@ static void bind_textures(const Shader *s, int slot, const DrawTextures *t, cons
+@@ -2369,6 +2893,7 @@ static void bind_textures(const Shader *s, int slot, const DrawTextures *t, cons
  	}
  }
  
@@ -5785,7 +5838,7 @@ index 9dc49e8..5a29455 100644
  // D2R_GPU_UNIFORMS=<shader id, hex>[,...]: a debugging aid that tells the first words of the blocks those
  // shaders are drawn with, each different content once (up to 16 per watched shader).
  static void tell_uniforms(const Shader *s, int block, const void *bytes, size_t size) {
-@@ -2455,6 +2977,7 @@ static void bind_uniforms(const Shader *s, int slot, int stage) {
+@@ -2455,6 +2980,7 @@ static void bind_uniforms(const Shader *s, int slot, int stage) {
  	}
  }
  
@@ -5793,7 +5846,7 @@ index 9dc49e8..5a29455 100644
  // The shader reads a storage buffer as words at an address it computes; the translation gives each buffer an
  // address of its own (maxwell2glsl.py), so here a buffer is just the game's bytes. Entry `offset` of the
  // driver's table of storage buffers is 16 bytes per slot, 16 slots per stage, from 0x110.
-@@ -2552,6 +3075,21 @@ static void bind_vertex_texture(unsigned index, const BufferRange *range) {
+@@ -2552,6 +3078,21 @@ static void bind_vertex_texture(unsigned index, const BufferRange *range) {
  	if (prof.mode) prof.bytes[3] += rows * ROW, prof.takes[3]++;
  }
  
@@ -5815,7 +5868,7 @@ index 9dc49e8..5a29455 100644
  static GLuint upload_large(LargeStorage *slot, const BufferRange *range) {
  	enum { LARGE_CHUNK = 65536 };
  	slot->used = true;
-@@ -2564,7 +3102,6 @@ static GLuint upload_large(LargeStorage *slot, const BufferRange *range) {
+@@ -2564,7 +3105,6 @@ static GLuint upload_large(LargeStorage *slot, const BufferRange *range) {
  		if (slot->address != range->address && gpu_written_count) flush_gpu_written_buffer(slot->buffer);
  		if (slot->chunk_hashes && G.active) {
  			slot->address = range->address;
@@ -5823,7 +5876,7 @@ index 9dc49e8..5a29455 100644
  			size_t run_start = 0, run_len = 0, total_up = 0;
  			for (size_t c = 0; c < slot->chunk_count; c++) {
  				size_t off = c * LARGE_CHUNK;
-@@ -2575,26 +3112,18 @@ static GLuint upload_large(LargeStorage *slot, const BufferRange *range) {
+@@ -2575,26 +3115,18 @@ static GLuint upload_large(LargeStorage *slot, const BufferRange *range) {
  					if (!run_len) run_start = off;
  					run_len += len;
  				} else if (run_len) {
@@ -5853,7 +5906,7 @@ index 9dc49e8..5a29455 100644
  			return slot->buffer;
  		}
  	}
-@@ -2664,6 +3193,7 @@ static void retire_large(bool all) {
+@@ -2664,6 +3196,7 @@ static void retire_large(bool all) {
  	}
  }
  
@@ -5861,7 +5914,7 @@ index 9dc49e8..5a29455 100644
  static void invalidate_upload_range(uint64_t address, size_t size) {
  	if (!size) return;
  	uint64_t end = address + size;
-@@ -2725,6 +3255,7 @@ static void invalidate_upload_range(uint64_t address, size_t size) {
+@@ -2725,6 +3258,7 @@ static void invalidate_upload_range(uint64_t address, size_t size) {
  	}
  }
  
@@ -5869,7 +5922,7 @@ index 9dc49e8..5a29455 100644
  // The buffer a shader's storage use names. A compute shader's table is laid out differently: 16 uniform
  // buffers from 0x210 (it reads the large ones as memory too), then its storage buffers from 0x310.
  static const BufferRange *storage_range(const StorageUse *use, int stage, bool *is_storage) {
-@@ -2820,6 +3351,7 @@ static void bind_storage(const Shader *s, int stage, StorageBound *bound) {
+@@ -2820,6 +3354,7 @@ static void bind_storage(const Shader *s, int stage, StorageBound *bound) {
  	}
  }
  
@@ -5877,7 +5930,7 @@ index 9dc49e8..5a29455 100644
  // --- textures nothing looks at ---
  // The game goes on drawing its 3D scene while it shows the original 2D one in its place, and keeps up passes
  // whose result nothing uses. What is drawn into a texture matters only when something reads it afterwards: the
-@@ -2859,6 +3391,7 @@ typedef struct {
+@@ -2859,6 +3394,7 @@ typedef struct {
  	unsigned long read_other; // the last frame another command (or shown) read it
  	uint8_t anew_ever;	   // frames that began by replacing all of it since it has a place, up to UNSEEN_FRAMES
  	bool rest_anew;		   // the last frame that wrote to it began by replacing all of it
@@ -5885,7 +5938,7 @@ index 9dc49e8..5a29455 100644
  } Drawn;
  static Drawn drawn[DRAWN];				   // drawn[0] is never used: 0 is no place
  static uint64_t feeds[DRAWN][DRAWN_WORDS]; // feeds[t]: the drawn textures read this frame on the way into t
-@@ -2960,6 +3493,7 @@ static void computed_bounds(void) {
+@@ -2960,6 +3496,7 @@ static void computed_bounds(void) {
  	}
  }
  
@@ -5893,7 +5946,7 @@ index 9dc49e8..5a29455 100644
  // The place of memory a compute shader writes, given out at its first write. 0: there is none left.
  static unsigned memory_place(uint64_t address, uint64_t size) {
  	for (unsigned i = 0; i < computed_count; i++)
-@@ -2985,6 +3519,7 @@ static void memory_read(uint64_t address, uint64_t size, uint64_t *reads) {
+@@ -2985,6 +3522,7 @@ static void memory_read(uint64_t address, uint64_t size, uint64_t *reads) {
  	}
  }
  
@@ -5901,7 +5954,7 @@ index 9dc49e8..5a29455 100644
  static void drawn_gone(const Texture *texture) {
  	for (unsigned i = 1; i < DRAWN; i++)
  		if (drawn[i].owner == texture) {
-@@ -2997,6 +3532,7 @@ static void drawn_gone(const Texture *texture) {
+@@ -2997,6 +3535,7 @@ static void drawn_gone(const Texture *texture) {
  		}
  }
  
@@ -5909,7 +5962,7 @@ index 9dc49e8..5a29455 100644
  static void invalidate_current_depth(void) {
  	if (!G.tbdr_invalidate || !current_framebuffer || !current_framebuffer->owner[TARGETS]) return;
  	unsigned place = find_drawn_owner(current_framebuffer->owner[TARGETS]);
-@@ -3018,6 +3554,10 @@ static void invalidate_current_depth(void) {
+@@ -3018,6 +3557,10 @@ static void invalidate_current_depth(void) {
  	tbdr_InvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
  }
  
@@ -5920,7 +5973,7 @@ index 9dc49e8..5a29455 100644
  static void note_depth_bound(const Texture *owner) {
  	if (!G.tbdr_invalidate || !owner) return;
  	unsigned place = find_drawn_owner(owner);
-@@ -3140,6 +3680,7 @@ static void feed(const Written *w, const uint64_t *reads) {
+@@ -3140,6 +3683,7 @@ static void feed(const Written *w, const uint64_t *reads) {
  	}
  }
  
@@ -5928,7 +5981,7 @@ index 9dc49e8..5a29455 100644
  // The end of a frame: what the picture was made from has been seen, and the next frame starts with nothing noted.
  static void close_frame(void) {
  	invalidate_current_depth();
-@@ -3202,7 +3743,10 @@ static void close_frame(void) {
+@@ -3202,7 +3746,10 @@ static void close_frame(void) {
  				if (feeds[i][k / 64] >> k % 64 & 1) fprintf(stderr, "%u,", k);
  			fprintf(stderr, "\n");
  		}
@@ -5940,7 +5993,7 @@ index 9dc49e8..5a29455 100644
  			if (gputex_find(t->owner)) {
  				drop_framebuffers_of(t->owner);
  				evict_texture_fn(t->owner);
-@@ -3248,6 +3792,7 @@ static void close_frame(void) {
+@@ -3248,6 +3795,7 @@ static void close_frame(void) {
  	}
  }
  
@@ -5948,7 +6001,7 @@ index 9dc49e8..5a29455 100644
  // The drawn textures a shader's samplers are given, with nothing made or uploaded to find out.
  static void sampled(const Shader *s, int stage, uint64_t *reads) {
  	for (int i = 0; i < s->texture_count; i++) {
-@@ -3259,6 +3804,7 @@ static void sampled(const Shader *s, int stage, uint64_t *reads) {
+@@ -3259,6 +3807,7 @@ static void sampled(const Shader *s, int stage, uint64_t *reads) {
  	}
  }
  
@@ -5956,7 +6009,7 @@ index 9dc49e8..5a29455 100644
  // Marks the places of memory among the buffers a shader is given.
  static void buffers_read(const Shader *s, int stage, uint64_t *reads) {
  	for (int i = 0; i < s->uniform_count; i++) {
-@@ -3272,6 +3818,7 @@ static void buffers_read(const Shader *s, int stage, uint64_t *reads) {
+@@ -3272,6 +3821,7 @@ static void buffers_read(const Shader *s, int stage, uint64_t *reads) {
  	}
  }
  
@@ -5964,7 +6017,7 @@ index 9dc49e8..5a29455 100644
  // Notes a clear of `parts` of a texture, which replaces those in `replaced` when the scissor leaves nothing
  // out. True when nothing looks at the texture and the clear is to be left out.
  static bool clear_unseen(const Texture *texture, const TextureView *view, unsigned parts, unsigned replaced) {
-@@ -3499,6 +4046,7 @@ static void describe_draw(const Shader *v, const Shader *f, const Draw *d) {
+@@ -3499,6 +4049,7 @@ static void describe_draw(const Shader *v, const Shader *f, const Draw *d) {
  	}
  }
  
@@ -5972,7 +6025,7 @@ index 9dc49e8..5a29455 100644
  // A debugging aid: with D2R_GPU_SAVE_MISSING set to a directory, a shader with no translation is saved there
  // once, as <id>.code and <id>.control like --dump-shaders does, so a trace alone is enough to translate it.
  // D2R_BATCH_STATS=1: 1-frame draw & batch-break histogram every 200 frames.
-@@ -3616,6 +4164,7 @@ static void save_missing(Shader *s, const ShaderData *stage) {
+@@ -3616,6 +4167,7 @@ static void save_missing(Shader *s, const ShaderData *stage) {
  	}
  }
  
@@ -5980,7 +6033,7 @@ index 9dc49e8..5a29455 100644
  // --- contiguous identical-state draw batcher (Option A: bind-on-start, append-on-match, flush-on-break) ---
  
  enum { BATCH_VBUF_CAP = 262144, BATCH_MAX_INDICES = 16384, BATCH_MAX_STRIDE = 128, BATCH_MAX_DRAW_VERTS = 256 };
-@@ -3653,6 +4202,7 @@ static unsigned batch_attrib_bytes(const AttributeFormat *f) {
+@@ -3653,6 +4205,7 @@ static unsigned batch_attrib_bytes(const AttributeFormat *f) {
  	}
  }
  
@@ -5988,7 +6041,7 @@ index 9dc49e8..5a29455 100644
  static uint64_t batch_tex_hash(const Shader *v, const Shader *f, const DrawTextures *t) {
  	uint64_t h = 14695981039346656037ull;
  	for (int i = 0; i < v->texture_count; i++) {
-@@ -3981,6 +4531,198 @@ static bool batch_try_draw(const Shader *v, const Shader *f, const Draw *d, cons
+@@ -3981,6 +4534,242 @@ static bool batch_try_draw(const Shader *v, const Shader *f, const Draw *d, cons
  	return true;
  }
  
@@ -6166,6 +6219,50 @@ index 9dc49e8..5a29455 100644
 +	return true;
 +}
 +
++// Whether the lights are in GL as the game gave them: the first row of their elements, in memory and read back.
++static void probe_lights(const char *where, const Shader *s, GpuTexture *const *bound) {
++	for (int i = 0; i < s->texture_count; i++) {
++		if (s->textures[i].texture != 8 || s->textures[i].sampler >= 0) continue;
++		GpuTexture *g = bound[i];
++		size_t bytes = 0;
++		const float *given = gputex_elements_given(g, &bytes);
++		static float held[BUFFER_ROW * 4];
++		size_t words = bytes < sizeof held ? bytes / 4 : BUFFER_ROW * 4;
++		unsigned given_nz = 0, held_nz = 0, differ = 0;
++		bool read = false;
++		if (given && g->in_rows && g->internal_format == GL_RGBA32F) {
++			GLint before = 0;
++			gl.GetIntegerv(GL_FRAMEBUFFER_BINDING, &before);
++			if (!G.probe_fbo) gl.GenFramebuffers(1, &G.probe_fbo);
++			gl.BindFramebuffer(GL_FRAMEBUFFER, G.probe_fbo);
++			attach(GL_COLOR_ATTACHMENT0, g, 0, 0);
++			gl.ReadBuffer(GL_COLOR_ATTACHMENT0);
++			if (gl.CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
++				gl.ReadPixels(0, 0, BUFFER_ROW, 1, GL_RGBA, GL_FLOAT, held);
++				read = gl.GetError() == GL_NO_ERROR;
++			}
++			gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
++			gl.BindFramebuffer(GL_FRAMEBUFFER, (GLuint)before);
++		}
++		for (size_t w = 0; given && w < words; w++) {
++			given_nz += given[w] != 0;
++			held_nz += read && held[w] != 0;
++			differ += read && memcmp(&given[w], &held[w], sizeof *held) != 0;
++		}
++		gpu_log_info("PROBE lights(%s) gl=%u rows=%d spill=%d given_nz=%u read=%d held_nz=%u differ=%u", where, g ? g->name : 0,
++					 g ? g->in_rows : 0, s->textures[i].spill, given_nz, read, held_nz, differ);
++	}
++}
++
++// Whose GL errors these are: glGetError tells of any call since it was last asked, not of the last one.
++static void probe_draw_errors(const char *when, const Shader *v, const Shader *f, unsigned count) {
++	static unsigned told;
++	if (!G.probe_active || !gl.GetError) return;
++	for (GLenum error; (error = gl.GetError()) != GL_NO_ERROR;)
++		if (told++ < 32)
++			gpu_log_err("PROBE GL error 0x%04x %s draw vs=%016llx fs=%016llx count=%u", error, when, (unsigned long long)v->id, (unsigned long long)f->id, count);
++}
++
 +static bool dispatch_unbind_conflicting_fbo(GpuTexture *const *images, int image_count, const DrawTextures *textures, int tex_count) {
 +	if (!current_framebuffer || G.diag_keep_fbo) return false;
 +	bool conflict = false;
@@ -6187,13 +6284,23 @@ index 9dc49e8..5a29455 100644
  static void draw(const Draw *d) {
  	if (!S.program || d->count == 0 || d->instances == 0) return;
  	if (S.program->stage_count < 2) {
-@@ -4196,11 +4938,51 @@ static void draw(const Draw *d) {
+@@ -4010,6 +4799,7 @@ static void draw(const Draw *d) {
+ 		return;
+ 	}
+ 	double began = profile_begin();
++	probe_draw_errors("before", v, f, (unsigned)d->count);
+ 	Written into;
+ 	unsigned tested;
+ 	if (draw_unseen(f, d, &into, &tested) ||
+@@ -4196,11 +4986,54 @@ static void draw(const Draw *d) {
  		G.unsupported++;
  		return;
  	}
 +	bool probe_floor = G.probe_active && !G.probe_logged_floor && f->id == 0x2e3e9b937f8f85d0ull && d->count >= 500;
++	probe_draw_errors("in the state of", v, f, (unsigned)d->count);
 +	if (probe_floor) {
 +		if (gl.Finish) gl.Finish();
++		probe_lights("floor", f, textures.texture[1]);
 +		if (current_targets[0]) {
 +			ProbeStats pre = probe_read_tex(current_targets[0], 0, 0, false);
 +			gpu_log_info("PROBE pre_floor(walls) target=gl%u fmt=%d ok=%d nz=%u/%u mean=(%.4f,%.4f,%.4f) max=%.4f nan=%u",
@@ -6219,6 +6326,7 @@ index 9dc49e8..5a29455 100644
  		gl.DrawElementsInstancedBaseVertex(mode, (GLsizei)d->count, index_types[d->index_type], (const void *)index_at, (GLsizei)d->instances, -(GLint)min);
  	else gl.DrawArraysInstanced(mode, d->first - (GLint)min, (GLsizei)d->count, (GLsizei)d->instances);
  	profile_end(P_DRAW, began);
++	if (!probe_floor) probe_draw_errors("in", v, f, (unsigned)d->count);
 +	if (probe_floor && current_targets[0]) {
 +		if (gl.Finish) gl.Finish();
 +		GLenum derr = gl.GetError ? gl.GetError() : GL_NO_ERROR;
@@ -6239,7 +6347,7 @@ index 9dc49e8..5a29455 100644
  	if (prof.mode) profile_drawn(current_framebuffer, v->id, f->id, current_framebuffer->width, current_framebuffer->height);
  	if (G.batch_stats) batch_record(v, f, d, &textures);
  	G.draws++;
-@@ -4315,7 +5097,7 @@ static ComputePipeline *compute_pipeline(Shader *s, const uint64_t *texture_type
+@@ -4315,7 +5148,7 @@ static ComputePipeline *compute_pipeline(Shader *s, const uint64_t *texture_type
  		unsigned k = 0;
  		while (k < sizeof image_formats / sizeof image_formats[0] && image_formats[k].format != formats[i]) k++;
  		if (k == sizeof image_formats / sizeof image_formats[0]) {
@@ -6248,7 +6356,7 @@ index 9dc49e8..5a29455 100644
  			free(defines.text);
  			return p;
  		}
-@@ -4348,7 +5130,7 @@ static ComputePipeline *compute_pipeline(Shader *s, const uint64_t *texture_type
+@@ -4348,7 +5181,7 @@ static ComputePipeline *compute_pipeline(Shader *s, const uint64_t *texture_type
  		if (!ok) {
  			char log[2048];
  			gl.GetProgramInfoLog(program, sizeof log, NULL, log);
@@ -6257,7 +6365,7 @@ index 9dc49e8..5a29455 100644
  			gl.DeleteProgram(program);
  			return p;
  		}
-@@ -4426,6 +5208,7 @@ static void dispatch(unsigned x, unsigned y, unsigned z) {
+@@ -4426,6 +5259,7 @@ static void dispatch(unsigned x, unsigned y, unsigned z) {
  	if (!S.program || S.program->stage_count != 1 || !x || !y || !z) return;
  	Shader *s = shader(S.program->ids[0]);
  	if (s->missing) {
@@ -6265,7 +6373,7 @@ index 9dc49e8..5a29455 100644
  		save_missing(s, &S.program->stages[0]);
  		G.skipped++;
  		return;
-@@ -4479,9 +5262,12 @@ static void dispatch(unsigned x, unsigned y, unsigned z) {
+@@ -4479,9 +5313,12 @@ static void dispatch(unsigned x, unsigned y, unsigned z) {
  	check("compute texture lookup");
  	ComputePipeline *p = compute_pipeline(s, textures.types[0], formats);
  	if (p->broken) {
@@ -6278,7 +6386,7 @@ index 9dc49e8..5a29455 100644
  	if (current_program != p->program) gl.UseProgram(current_program = p->program);
  	{
  		size_t need_u = 0;
-@@ -4514,23 +5300,137 @@ static void dispatch(unsigned x, unsigned y, unsigned z) {
+@@ -4514,23 +5351,138 @@ static void dispatch(unsigned x, unsigned y, unsigned z) {
  		if (!g->gpu_written) gputex_sync(g);
  		g->gpu_written = true;
  		g->dirty = false;
@@ -6369,6 +6477,7 @@ index 9dc49e8..5a29455 100644
 +				gpu_log_info("PROBE cc0dc74a err=0x%x fbo_unbound=%d read_failed slot=%d", cs_err, fbo_unbound ? 1 : 0, tile_idx);
 +			}
 +		} else if (s->id == 0xa689ee480eb01fe4ull) {
++			probe_lights("cull", s, textures.texture[0]);
 +			int idx0 = -1, idx1 = -1;
 +			for (int i = 0; i < s->storage_count; i++) {
 +				if (!bound.range[i]) continue;
@@ -6420,7 +6529,7 @@ index 9dc49e8..5a29455 100644
  	bool wrote = false;
  	for (int i = 0; i < s->storage_count; i++) {
  		const BufferRange *range = bound.range[i];
-@@ -4650,10 +5550,12 @@ static void copy_texture_blit(GpuTexture *src, int sl, const TextureView *sv, co
+@@ -4650,10 +5602,12 @@ static void copy_texture_blit(GpuTexture *src, int sl, const TextureView *sv, co
  	float v0 = sgh > 0 ? (float)sb->box[1] / (float)sgh : 0.0f;
  	float uw = sgw > 0 ? (float)sb->box[3] / (float)sgw : 1.0f;
  	float vh = sgh > 0 ? (float)sb->box[4] / (float)sgh : 1.0f;
@@ -6435,7 +6544,7 @@ index 9dc49e8..5a29455 100644
  	if (dww < 1) dww = 1;
  	if (dhh < 1) dhh = 1;
  
-@@ -4673,11 +5575,21 @@ static void copy_texture_blit(GpuTexture *src, int sl, const TextureView *sv, co
+@@ -4673,11 +5627,21 @@ static void copy_texture_blit(GpuTexture *src, int sl, const TextureView *sv, co
  	gl.UseProgram(current_program = prog);
  	// The quad puts the picture's top at the framebuffer's last row, as the panel wants it; a copy keeps its rows.
  	gl.Uniform4f(is_array ? G.copy_2da_crop : G.copy_2d_crop, u0, v0 + vh, uw, -vh);
@@ -6459,7 +6568,7 @@ index 9dc49e8..5a29455 100644
  	for (unsigned n = 0; n < ATTRIBS; n++)
  		if (enabled_attributes >> n & 1) gl.DisableVertexAttribArray(n);
  	enabled_attributes = 0;
-@@ -4688,10 +5600,22 @@ static void copy_texture_blit(GpuTexture *src, int sl, const TextureView *sv, co
+@@ -4688,10 +5652,22 @@ static void copy_texture_blit(GpuTexture *src, int sl, const TextureView *sv, co
  		if (is_array) gl.Uniform1f(G.copy_2da_layer, (float)(sz + z));
  		gl.DrawArrays(GL_TRIANGLES, 0, 3);
  	}
@@ -6482,7 +6591,7 @@ index 9dc49e8..5a29455 100644
  static void copy_texture(uint32_t flags, const uint64_t *payload) {
  	batch_flush();
  	(void)flags;
-@@ -4758,11 +5682,61 @@ static void copy_texture(uint32_t flags, const uint64_t *payload) {
+@@ -4758,11 +5734,61 @@ static void copy_texture(uint32_t flags, const uint64_t *payload) {
  	bool mismatch = !held || src->internal_format != dst->internal_format ||
  		sb.box[0] < 0 || sb.box[1] < 0 || sb.box[0] + sb.box[3] > sw || sb.box[1] + sb.box[4] > sh ||
  		db.box[0] < 0 || db.box[1] < 0 || db.box[0] + sb.box[3] > dw || db.box[1] + sb.box[4] > dh;
@@ -6545,7 +6654,7 @@ index 9dc49e8..5a29455 100644
  	} else {
  		int sx = sb.box[0], sy = sb.box[1], dx = db.box[0], dy = db.box[1], cw = sb.box[3], ch = sb.box[4];
  		if (mismatch && dst_etc2 && src->internal_format != dst->internal_format) {
-@@ -4804,12 +5778,23 @@ static void copy_texture(uint32_t flags, const uint64_t *payload) {
+@@ -4804,12 +5830,23 @@ static void copy_texture(uint32_t flags, const uint64_t *payload) {
  					dst->width, dst->height, dst->depth, dst->format, (int)dst->owner->shape.target, depth);
  		}
  	}
@@ -6572,7 +6681,7 @@ index 9dc49e8..5a29455 100644
  // --- commands ---
  
  static void bind_ranges(BufferRange *slots, unsigned limit, const uint64_t *payload) {
-@@ -5055,6 +6040,7 @@ void gpu_execute(Queue *queue, unsigned op, uint32_t argument, const uint64_t *p
+@@ -5055,6 +6092,7 @@ void gpu_execute(Queue *queue, unsigned op, uint32_t argument, const uint64_t *p
  	}
  }
  
@@ -6580,7 +6689,7 @@ index 9dc49e8..5a29455 100644
  // --- output ---
  
  static GLuint simple_program(const char *vertex, const char *fragment) {
-@@ -5154,10 +6140,57 @@ bool gpu_copy_in(Queue *queue, const uint64_t *payload) {
+@@ -5154,10 +6192,57 @@ bool gpu_copy_in(Queue *queue, const uint64_t *payload) {
  	return resident;
  }
  
@@ -6638,7 +6747,7 @@ index 9dc49e8..5a29455 100644
  	// Dumps count the draws of each picture from 0, so a range names the same draws in every frame.
  	if (getenv("D2R_GPU_DUMP_PER_FRAME")) G.dump_count = 0;
  	profile_report();
-@@ -5172,13 +6205,30 @@ void gpu_present(Queue *queue, const Texture *texture, const int crop[4]) {
+@@ -5172,13 +6257,30 @@ void gpu_present(Queue *queue, const Texture *texture, const int crop[4]) {
  		mark(shown, shown_place);
  	}
  	close_frame();
@@ -6670,7 +6779,7 @@ index 9dc49e8..5a29455 100644
  	gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
  	current_framebuffer = NULL;
  	gl.Disable(GL_SCISSOR_TEST);
-@@ -5197,24 +6247,73 @@ void gpu_present(Queue *queue, const Texture *texture, const int crop[4]) {
+@@ -5197,24 +6299,73 @@ void gpu_present(Queue *queue, const Texture *texture, const int crop[4]) {
  	if ((int64_t)w * part[3] > (int64_t)h * part[2]) w = (int)((int64_t)h * part[2] / part[3]);
  	else h = (int)((int64_t)w * part[3] / part[2]);
  	bool exact_1to1 = w == G.width && h == G.height && part[2] == G.width && part[3] == G.height;
@@ -6747,7 +6856,7 @@ index 9dc49e8..5a29455 100644
  	shadow_invalidate_all();
  	check("presenting");
  	double began = profile_begin();
-@@ -5231,8 +6330,49 @@ void gpu_present(Queue *queue, const Texture *texture, const int crop[4]) {
+@@ -5231,8 +6382,49 @@ void gpu_present(Queue *queue, const Texture *texture, const int crop[4]) {
  			fclose(file);
  		}
  	}
@@ -6797,7 +6906,7 @@ index 9dc49e8..5a29455 100644
  bool gpu_save_ppm(const Texture *texture, const int crop[4], const char *path) {
  	batch_flush();
  	GpuTexture *g = G.active && texture ? gputex_get(texture) : NULL;
-@@ -5294,9 +6434,19 @@ bool gpu_start(const char *shader_dir) {
+@@ -5294,9 +6486,19 @@ bool gpu_start(const char *shader_dir) {
  		return false;
  	}
  	snprintf(G.shader_dir, sizeof G.shader_dir, "%s", shader_dir ? shader_dir : ".");
@@ -6819,12 +6928,13 @@ index 9dc49e8..5a29455 100644
  	G.tell_uniforms = getenv("D2R_GPU_UNIFORMS") != NULL;
  	G.batch_stats = getenv("D2R_BATCH_STATS") != NULL;
  	{
-@@ -5314,8 +6464,25 @@ bool gpu_start(const char *shader_dir) {
+@@ -5314,8 +6516,26 @@ bool gpu_start(const char *shader_dir) {
  	const char *profile = getenv("D2R_GPU_PROFILE");
  	prof.mode = !profile ? PROFILE_OFF : !strcmp(profile, "pass") ? PROFILE_PASS : !strcmp(profile, "draw") ? PROFILE_DRAW : PROFILE_CPU;
  	gputex_set_extent_limit(rt_config.texture_limit);
 -	if (rt_config.etc2_textures != 0) gputex_set_etc2(rt_config.etc2_textures > 0);
 -	gputex_set_vram_budget(vram_budget_bytes());
++	gputex_set_buffer_rows(!diag_has_flag(G.diag_flags, "tbo"));
 +	if (diag_has_flag(G.diag_flags, "no_etc2")) gputex_set_etc2(false);
 +	else if (rt_config.etc2_textures != 0) gputex_set_etc2(rt_config.etc2_textures > 0);
 +#ifdef __ANDROID__
@@ -6847,7 +6957,7 @@ index 9dc49e8..5a29455 100644
  	G.dump_dir = getenv("D2R_GPU_DUMP");
  	G.dump_last = ~0u;
  	const char *after = getenv("D2R_GPU_DUMP_AFTER");
-@@ -5332,9 +6499,12 @@ bool gpu_start(const char *shader_dir) {
+@@ -5332,9 +6552,12 @@ bool gpu_start(const char *shader_dir) {
  		} else {
  			const char *rend = (const char *)gl.GetString(GL_RENDERER);
  			G.tbdr_invalidate = tbdr_InvalidateFramebuffer != NULL && rend != NULL &&
@@ -6861,7 +6971,7 @@ index 9dc49e8..5a29455 100644
  	GLint count = 0;
  	gl.GetIntegerv(GL_NUM_EXTENSIONS, &count);
  	bool clip = false;
-@@ -5347,15 +6517,42 @@ bool gpu_start(const char *shader_dir) {
+@@ -5347,15 +6570,42 @@ bool gpu_start(const char *shader_dir) {
  	shader_clip = !clip || !gl.ClipControlEXT || getenv("D2R_SHADER_CLIP");
  	if (!shader_clip) gl.ClipControlEXT(GL_UPPER_LEFT_EXT, GL_ZERO_TO_ONE_EXT);
  	else fprintf(stderr, "gpu: using vertex clip conversion\n");
@@ -6905,7 +7015,7 @@ index 9dc49e8..5a29455 100644
  		GLint num_fmt = 0;
  		gl.GetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &num_fmt);
  		pb_GetProgramBinary = gl.GetProgramBinary ? gl.GetProgramBinary : (void (*)(GLuint, GLsizei, GLsizei *, GLenum *, void *))glctx_lookup("glGetProgramBinary");
-@@ -5375,12 +6572,28 @@ bool gpu_start(const char *shader_dir) {
+@@ -5375,12 +6625,28 @@ bool gpu_start(const char *shader_dir) {
  				list_load();
  			}
  		}
@@ -6936,7 +7046,7 @@ index 9dc49e8..5a29455 100644
  		if (total_mb < 4) total_mb = 4;
  		if (total_mb > 256) total_mb = 256;
  		size_t v_mb = total_mb / 2;
-@@ -5395,11 +6608,19 @@ bool gpu_start(const char *shader_dir) {
+@@ -5395,11 +6661,19 @@ bool gpu_start(const char *shader_dir) {
  	gl.BindVertexArray(G.vao);
  	// On G31 even a write-only persistent SSBO fails to map. Keep vertex and
  	// uniform uploads mapped, but use ordinary GL storage for every SSBO.
@@ -6957,7 +7067,7 @@ index 9dc49e8..5a29455 100644
  	gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
  	// Row 0 of the texture is the top of the picture; with the origin at the upper left, y = -1 is the top.
  	const char *quad_vs = shader_clip
-@@ -5408,18 +6629,47 @@ bool gpu_start(const char *shader_dir) {
+@@ -5408,18 +6682,47 @@ bool gpu_start(const char *shader_dir) {
  		: "#version 320 es\nout vec2 uv;\nuniform vec4 crop;\nvoid main(){ vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));\n"
  		  " uv=crop.xy+p*crop.zw; gl_Position=vec4(p*2.0-1.0,0.0,1.0); }\n";
  	G.blit_program = simple_program(quad_vs,
@@ -7011,7 +7121,7 @@ index 9dc49e8..5a29455 100644
  	gl.GenFramebuffers(1, &G.copy_fbo);
  	gl.GenSamplers(1, &G.blit_sampler);
  	gl.SamplerParameteri(G.blit_sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-@@ -5440,6 +6690,11 @@ bool gpu_start(const char *shader_dir) {
+@@ -5440,6 +6743,11 @@ bool gpu_start(const char *shader_dir) {
  	gl.SamplerParameteri(G.copy_sampler_srgb, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
  	gl.SamplerParameteri(G.copy_sampler_srgb, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
  	gl.SamplerParameteri(G.copy_sampler_srgb, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -7023,7 +7133,7 @@ index 9dc49e8..5a29455 100644
  	gl.GenSamplers(1, &default_sampler);
  	gl.SamplerParameteri(default_sampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
  	gl.SamplerParameteri(default_sampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-@@ -5447,6 +6702,10 @@ bool gpu_start(const char *shader_dir) {
+@@ -5447,6 +6755,10 @@ bool gpu_start(const char *shader_dir) {
  	gl.BindTexture(GL_TEXTURE_2D, G.dummy_2d);
  	gl.TexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 1, 1);
  	gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, (const uint8_t[4]){0, 0, 0, 255});
@@ -7034,7 +7144,7 @@ index 9dc49e8..5a29455 100644
  	gl.GenBuffers(1, &G.zero_ubo);
  	gl.BindBuffer(GL_UNIFORM_BUFFER, G.zero_ubo);
  	{
-@@ -5494,13 +6753,17 @@ void gpu_stop(void) {
+@@ -5494,13 +6806,17 @@ void gpu_stop(void) {
  	ring_clear_fences(&vertex_ring);
  	ring_clear_fences(&uniform_ring);
  	ring_clear_fences(&storage_ring);
@@ -7080,7 +7190,7 @@ index ed1d467..42123e3 100644
 +
  #endif
 diff --git a/runtime/gputex.c b/runtime/gputex.c
-index 0a3d67b..6bac783 100644
+index 0a3d67b..419680b 100644
 --- a/runtime/gputex.c
 +++ b/runtime/gputex.c
 @@ -11,6 +11,10 @@
@@ -7213,7 +7323,7 @@ index 0a3d67b..6bac783 100644
  static bool etc2_for_format(int format, GLenum *internal_out, uint8_t *block_bytes_out) {
  	switch (format) {
  	case 65: *internal_out = GL_COMPRESSED_RGB8_ETC2; *block_bytes_out = 8; return true;
-@@ -228,7 +337,8 @@ typedef struct Entry {
+@@ -228,17 +337,23 @@ typedef struct Entry {
  	TextureShape shape;
  	const Format *format;
  	GLenum etc2_format;      // 0 if uncompressed / native ASTC; else GL_COMPRESSED_*_ETC2 / *_EAC
@@ -7223,7 +7333,62 @@ index 0a3d67b..6bac783 100644
  	bool cpu_reclaimed;      // true if MADV_DONTNEED was applied to backing pages
  	bool evicted;            // true if GL storage was evicted by gputex_evict_lru()
  	size_t gl_bytes;
-@@ -454,6 +564,7 @@ static bool allocate_gl_storage(Entry *e) {
+ 	uint64_t last_frame;     // last frame passed to gputex_touch()
+ 	int span_idx;            // index into spans[] (-1 if not in a per-pool list)
+ 	size_t pool_pos;         // index into spans[span_idx].entries[]
+-	uint8_t *uploaded;       // a buffer texture: the bytes the GL buffer holds
++	uint8_t *uploaded;       // a buffer texture: the bytes the GL buffer, or the rows, hold
+ 	uint64_t buffer_epoch;   // a buffer texture: the memory epoch it was last compared in
+ } Entry;
+ 
++// A buffer texture, whichever way GL has it.
++static bool holds_elements(const GpuTexture *g) {
++	return g->in_rows || g->target == GL_TEXTURE_BUFFER;
++}
++
+ static Entry **table;
+ static size_t table_room, table_count;
+ static int extent_limit;
+@@ -419,6 +534,22 @@ static GLenum target_of(const TextureShape *s) {
+ 	}
+ }
+ 
++static bool buffer_rows = true;
++
++void gputex_set_buffer_rows(bool enable) {
++	buffer_rows = enable;
++}
++
++static size_t buffer_bytes(const Entry *e) {
++	return (size_t)e->shape.width * nvn_formats[e->shape.format].bytes;
++}
++
++// Rows [first, first + count) of what `uploaded` has. The texture is bound.
++static void put_buffer_rows(const Entry *e, int first, int count) {
++	size_t row_bytes = (size_t)BUFFER_ROW * nvn_formats[e->shape.format].bytes;
++	gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, first, BUFFER_ROW, count, e->format->format, e->format->type, e->uploaded + (size_t)first * row_bytes);
++}
++
+ static bool allocate_gl_storage(Entry *e) {
+ 	GpuTexture *g = &e->g;
+ 	const TextureShape *s = &e->shape;
+@@ -426,8 +557,13 @@ static bool allocate_gl_storage(Entry *e) {
+ 	drain_gl_errors();
+ 	gl.GenTextures(1, &g->name);
+ 	gl.BindTexture(target, g->name);
+-	if (target == GL_TEXTURE_BUFFER) {
+-		size_t bytes = (size_t)s->width * nvn_formats[s->format].bytes;
++	if (g->in_rows) {
++		e->uploaded = calloc((size_t)g->height * BUFFER_ROW, nvn_formats[s->format].bytes);
++		if (!e->uploaded) rt_die("gputex: out of memory");
++		gl.TexStorage2D(target, 1, g->internal_format, g->width, g->height);
++		put_buffer_rows(e, 0, g->height);
++	} else if (target == GL_TEXTURE_BUFFER) {
++		size_t bytes = buffer_bytes(e);
+ 		g->height = g->depth = g->levels = 1;
+ 		g->skipped_levels = 0;
+ 		e->uploaded = calloc(1, bytes);
+@@ -454,6 +590,7 @@ static bool allocate_gl_storage(Entry *e) {
  		g->cur_max_level = 0;
  	} else {
  		g->max_level = g->levels > 0 ? g->levels - 1 : 0;
@@ -7231,7 +7396,7 @@ index 0a3d67b..6bac783 100644
  		g->cur_base_level = 0;
  		g->cur_max_level = g->max_level;
  	}
-@@ -461,6 +572,11 @@ static bool allocate_gl_storage(Entry *e) {
+@@ -461,6 +598,11 @@ static bool allocate_gl_storage(Entry *e) {
  	if (error != GL_NO_ERROR) {
  		fprintf(stderr, "gputex: GL error 0x%04x making a %dx%dx%d texture of format %d (internal 0x%04x), target 0x%04x, %d levels\n",
  				error, g->width, g->height, g->depth, s->format, g->internal_format, target, g->levels);
@@ -7243,7 +7408,7 @@ index 0a3d67b..6bac783 100644
  		gl.DeleteTextures(1, &g->name);
  		g->name = 0;
  		if (g->buffer) {
-@@ -554,15 +670,31 @@ GpuTexture *gputex_get(const Texture *texture) {
+@@ -554,15 +696,31 @@ GpuTexture *gputex_get(const Texture *texture) {
  	if (glevels > max_levels) glevels = max_levels;
  
  	GLenum internal_fmt = f->internal;
@@ -7278,7 +7443,24 @@ index 0a3d67b..6bac783 100644
  		(target == GL_TEXTURE_2D || target == GL_TEXTURE_2D_ARRAY || target == GL_TEXTURE_CUBE_MAP || target == GL_TEXTURE_CUBE_MAP_ARRAY) &&
  		etc2_for_format(s->format, &etc_fmt, &etc_bpb)) {
  		e->etc2_format = etc_fmt;
-@@ -579,8 +711,9 @@ GpuTexture *gputex_get(const Texture *texture) {
+@@ -570,7 +728,15 @@ GpuTexture *gputex_get(const Texture *texture) {
+ 		internal_fmt = etc_fmt;
+ 	}
+ 
+-	*g = (GpuTexture){.owner = texture, .target = target, .internal_format = internal_fmt, .format = s->format, .skipped_levels = skip,
++	bool in_rows = target == GL_TEXTURE_BUFFER && buffer_rows && f->convert == PLAIN && f->format && f->type;
++	if (in_rows) {
++		target = GL_TEXTURE_2D;
++		gw = BUFFER_ROW;
++		gh = (s->width + BUFFER_ROW - 1) / BUFFER_ROW;
++		glevels = 1;
++	}
++
++	*g = (GpuTexture){.owner = texture, .target = target, .in_rows = in_rows, .internal_format = internal_fmt, .format = s->format, .skipped_levels = skip,
+ 					  .width = gw, .height = gh, .depth = gd, .levels = glevels, .max_level = glevels - 1,
+ 					  .cur_base_level = 0, .cur_max_level = glevels - 1,
+ 					  .samples = s->samples > 4 ? 4 : s->samples, .integer = f->flags & F_INT, .is_signed = (f->flags & F_SIGNED) != 0,
+@@ -579,8 +745,9 @@ GpuTexture *gputex_get(const Texture *texture) {
  					: f->flags & F_DEPTH ? GL_DEPTH_ATTACHMENT : f->flags & F_STENCIL ? GL_STENCIL_ATTACHMENT : GL_COLOR_ATTACHMENT0;
  
  	if (!allocate_gl_storage(e)) {
@@ -7290,7 +7472,7 @@ index 0a3d67b..6bac783 100644
  			e->etc2_format = 0;
  			e->etc2_block_bytes = 0;
  			g->internal_format = f->internal;
-@@ -599,7 +732,7 @@ GpuTexture *gputex_get(const Texture *texture) {
+@@ -599,7 +766,7 @@ GpuTexture *gputex_get(const Texture *texture) {
  	for (int level = 0; level < g->levels; level++) {
  		size_t w = (size_t)nvn_level_extent(g->width, level), h = (size_t)nvn_level_extent(g->height, level);
  		size_t d = target == GL_TEXTURE_3D ? (size_t)nvn_level_extent(g->depth, level) : (size_t)g->depth;
@@ -7299,7 +7481,7 @@ index 0a3d67b..6bac783 100644
  		else if (f->flags & F_COMPRESSED) e->gl_bytes += ((w + 3) / 4) * ((h + 3) / 4) * 16 * d;
  		else e->gl_bytes += w * h * d * texel;
  	}
-@@ -610,6 +743,53 @@ GpuTexture *gputex_get(const Texture *texture) {
+@@ -610,6 +777,53 @@ GpuTexture *gputex_get(const Texture *texture) {
  	return g;
  }
  
@@ -7353,7 +7535,7 @@ index 0a3d67b..6bac783 100644
  typedef struct {
  	Entry *e;
  	uint64_t frame;
-@@ -750,6 +930,7 @@ typedef struct {
+@@ -750,6 +964,7 @@ typedef struct {
  	unsigned nvn_format;
  	uint8_t nf_bytes, channels;
  	bool use_etc2;
@@ -7361,7 +7543,7 @@ index 0a3d67b..6bac783 100644
  	uint8_t etc2_block_bytes;
  	uint8_t *out;
  	size_t layers, layer_stride; // ETC2 only: layers of `rows` rows each, this far apart in the source, one after another in `out`
-@@ -765,6 +946,34 @@ static void strip_worker_range(StripJob *j, size_t by_begin, size_t by_end) {
+@@ -765,6 +980,34 @@ static void strip_worker_range(StripJob *j, size_t by_begin, size_t by_end) {
  	const unsigned x_gob_shift = 9u + bh_shift;
  	const size_t nf_bytes = j->nf_bytes;
  
@@ -7396,7 +7578,7 @@ index 0a3d67b..6bac783 100644
  	if (j->use_etc2) {
  		const size_t out_bpb = j->etc2_block_bytes;
  		for (size_t by = by_begin; by < by_end; by++) {
-@@ -939,39 +1148,46 @@ static bool put_strip(const Entry *e, int level, int x, int y, int layer, int w,
+@@ -939,39 +1182,46 @@ static bool put_strip(const Entry *e, int level, int x, int y, int layer, int w,
  	const uint8_t *pixels = src->data;
  	GLint row_length = 0;
  	GLsizei image_size = 0;
@@ -7472,7 +7654,7 @@ index 0a3d67b..6bac783 100644
  	} else if (src->block_height) {
  		uint8_t *out = scratch_for(rows * row_bytes);
  		unsigned bh_shift = (unsigned)__builtin_ctz(src->block_height);
-@@ -1032,8 +1248,8 @@ static bool put_box(const Entry *e, int level, int x, int y, int layer, int w, i
+@@ -1032,8 +1282,8 @@ static bool put_box(const Entry *e, int level, int x, int y, int layer, int w, i
  	size_t last = (size_t)(h - 1) / 4, end = ((size_t)w + 3) / 4 * nf->bytes;
  	if (src->block_height) end = swizzled(end - nf->bytes, last, src->pitch, src->block_height) + nf->bytes;
  	if (end > src->bytes || (!src->block_height && last && src->pitch > (src->bytes - end) / last)) return false;
@@ -7483,7 +7665,14 @@ index 0a3d67b..6bac783 100644
  		return put_strip(e, level, x, y, layer, w, h, src, 0);
  	}
  	int step = (int)((512 * 1024) / ((size_t)w * e->format->channels)) & ~3;
-@@ -1212,6 +1428,35 @@ static bool uploadable(const Entry *e) {
+@@ -1206,12 +1456,59 @@ static void write_cache_file(const Entry *e, const char *dir, uint64_t key, int
+ }
+ 
+ static bool uploadable(const Entry *e) {
+-	return !(e->format->flags & (F_DEPTH | F_STENCIL)) && e->g.target != GL_TEXTURE_2D_MULTISAMPLE && e->g.target != GL_TEXTURE_BUFFER;
++	return !(e->format->flags & (F_DEPTH | F_STENCIL)) && e->g.target != GL_TEXTURE_2D_MULTISAMPLE && !holds_elements(&e->g);
+ }
+ 
  static void complain(const Entry *e, const char *what) {
  	fprintf(stderr, "gputex: %s: texture of format %d, %dx%dx%d, %d levels, 0x%zx bytes at 0x%zx of a pool of 0x%zx\n", what, e->shape.format,
  			e->shape.width, e->shape.height, e->shape.depth, e->shape.levels, e->storage_size, e->offset, e->pool ? e->pool->size : 0);
@@ -7516,10 +7705,95 @@ index 0a3d67b..6bac783 100644
 +	(void)kind;
 +#endif
 +	complain(e, "upload failed");
++}
++
++GLuint gputex_elements(GpuTexture *g) {
++	Entry *e = (Entry *)g; // `g` is the first member
++	if (!g || !e->uploaded) return 0;
++	if (!g->buffer) {
++		gl.GenBuffers(1, &g->buffer);
++		gl.BindBuffer(GL_COPY_WRITE_BUFFER, g->buffer);
++		gl.BufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr)buffer_bytes(e), e->uploaded, GL_DYNAMIC_DRAW);
++	}
++	return g->buffer;
++}
++
++const void *gputex_elements_given(const GpuTexture *g, size_t *bytes) {
++	const Entry *e = (const Entry *)g; // `g` is the first member
++	if (!g || !e->uploaded) return NULL;
++	*bytes = buffer_bytes(e);
++	return e->uploaded;
  }
  
  static uint64_t memory_epoch = 1;
-@@ -1473,8 +1718,7 @@ static void gputex_sync_inner(GpuTexture *g, int min_level, int max_level) {
+@@ -1224,13 +1521,35 @@ static void sync_buffer(Entry *e) {
+ 	// Memory stays as it is within an epoch: one comparison serves every draw of it.
+ 	if (e->buffer_epoch == memory_epoch) return;
+ 	e->buffer_epoch = memory_epoch;
+-	size_t bytes = (size_t)e->shape.width * nvn_formats[e->shape.format].bytes;
++	size_t bytes = buffer_bytes(e);
+ 	if (!e->pool || !e->pool->memory || e->offset > e->pool->size || bytes > e->pool->size - e->offset) return;
+ 	const uint8_t *storage = e->pool->memory + e->offset;
+ 	if (!memcmp(e->uploaded, storage, bytes)) return;
+-	memcpy(e->uploaded, storage, bytes);
+-	gl.BindBuffer(GL_TEXTURE_BUFFER, e->g.buffer);
+-	gl.BufferSubData(GL_TEXTURE_BUFFER, 0, (GLsizeiptr)bytes, e->uploaded);
++	if (!e->g.in_rows) {
++		memcpy(e->uploaded, storage, bytes);
++		gl.BindBuffer(GL_TEXTURE_BUFFER, e->g.buffer);
++		gl.BufferSubData(GL_TEXTURE_BUFFER, 0, (GLsizeiptr)bytes, e->uploaded);
++		return;
++	}
++	// A few of the lights move in a frame: only the rows that differ go up.
++	size_t row_bytes = (size_t)BUFFER_ROW * nvn_formats[e->shape.format].bytes;
++	int run = 0; // rows that differ right before `row`
++	gl.BindTexture(GL_TEXTURE_2D, e->g.name);
++	for (int row = 0; row < e->g.height; row++) {
++		size_t at = (size_t)row * row_bytes, size = bytes - at < row_bytes ? bytes - at : row_bytes;
++		if (memcmp(e->uploaded + at, storage + at, size)) {
++			memcpy(e->uploaded + at, storage + at, size);
++			run++;
++			continue;
++		}
++		if (run) put_buffer_rows(e, row - run, run);
++		run = 0;
++	}
++	if (run) put_buffer_rows(e, e->g.height - run, run);
++	if (e->g.buffer) {
++		gl.BindBuffer(GL_COPY_WRITE_BUFFER, e->g.buffer);
++		gl.BufferSubData(GL_COPY_WRITE_BUFFER, 0, (GLsizeiptr)bytes, e->uploaded);
++	}
+ }
+ 
+ static void reclaim_cpu_pages(Entry *e) {
+@@ -1272,7 +1591,7 @@ static void gputex_sync_inner(GpuTexture *g, int min_level, int max_level);
+ bool gputex_range_dirty(const GpuTexture *g, int min_level, int max_level) {
+ 	if (!g) return false;
+ 	const Entry *e = (const Entry *)g;
+-	if (g->target == GL_TEXTURE_BUFFER) return true;
++	if (holds_elements(g)) return true;
+ 	if (e->evicted) return true;
+ 	if (!g->dirty || g->gpu_written) return false;
+ 	if (!e->shape.packaged_layout || e->shape.target == TARGET_3D) return true;
+@@ -1296,7 +1615,7 @@ void gputex_sync_range(GpuTexture *g, int min_level, int max_level) {
+ 		return;
+ 	}
+ 	Entry *e = (Entry *)g;
+-	bool was_dirty = gputex_range_dirty(g, min_level, max_level) && g->target != GL_TEXTURE_BUFFER;
++	bool was_dirty = gputex_range_dirty(g, min_level, max_level) && !holds_elements(g);
+ 	uint64_t t0_us = (prof && was_dirty) ? gputex_now_us() : 0;
+ 	double t0 = (hitch && was_dirty) ? gputex_now_ms() : 0.0;
+ 	gputex_sync_inner(g, min_level, max_level);
+@@ -1321,7 +1640,7 @@ void gputex_sync(GpuTexture *g) {
+ 
+ static void gputex_sync_inner(GpuTexture *g, int min_level, int max_level) {
+ 	Entry *e = (Entry *)g; // `g` is the first member
+-	if (g->target == GL_TEXTURE_BUFFER) {
++	if (holds_elements(g)) {
+ 		sync_buffer(e);
+ 		return;
+ 	}
+@@ -1473,8 +1792,7 @@ static void gputex_sync_inner(GpuTexture *g, int min_level, int max_level) {
  		}
  		GLenum error = gl.GetError ? gl.GetError() : GL_NO_ERROR;
  		if (error != GL_NO_ERROR) {
@@ -7529,7 +7803,7 @@ index 0a3d67b..6bac783 100644
  			g->dirty = false;
  		} else if (all_done) {
  			g->dirty = false;
-@@ -1516,8 +1760,7 @@ static void gputex_sync_inner(GpuTexture *g, int min_level, int max_level) {
+@@ -1516,8 +1834,7 @@ static void gputex_sync_inner(GpuTexture *g, int min_level, int max_level) {
  		}
  	GLenum error = gl.GetError ? gl.GetError() : GL_NO_ERROR;
  	if (error != GL_NO_ERROR) {
@@ -7539,7 +7813,7 @@ index 0a3d67b..6bac783 100644
  	}
  }
  
-@@ -1645,8 +1888,9 @@ void gputex_memory_changed(const MemoryPool *pool, size_t offset, size_t size) {
+@@ -1645,8 +1962,9 @@ void gputex_memory_changed(const MemoryPool *pool, size_t offset, size_t size) {
  	// Overflow fallback (more than POOL_SPANS-1 distinct pools).
  	for (size_t i = 0; i < table_room; i++) {
  		Entry *e = table[i];
@@ -7550,7 +7824,7 @@ index 0a3d67b..6bac783 100644
  	}
  }
  
-@@ -1704,7 +1948,7 @@ static GLuint depth_reader(void) {
+@@ -1704,7 +2022,7 @@ static GLuint depth_reader(void) {
  bool gputex_read_rgba(GpuTexture *g, int level, int layer, uint8_t *rgba) {
  	Entry *e = (Entry *)g;
  	if (e->evicted || level < 0 || level >= g->levels || layer < 0 || layer >= g->depth || g->target == GL_TEXTURE_2D_MULTISAMPLE ||
@@ -7560,10 +7834,22 @@ index 0a3d67b..6bac783 100644
  	int w = nvn_level_extent(g->width, level), h = nvn_level_extent(g->height, level);
  	size_t pixels = (size_t)w * h;
 diff --git a/runtime/gputex.h b/runtime/gputex.h
-index 08ed3c2..a9f8887 100644
+index 08ed3c2..5b35633 100644
 --- a/runtime/gputex.h
 +++ b/runtime/gputex.h
-@@ -20,7 +20,7 @@ typedef struct GpuTexture {
+@@ -11,19 +11,22 @@
+ #include <stdio.h>
+ #include "nvn.h"
+ 
++enum { BUFFER_ROW_BITS = 10, BUFFER_ROW = 1 << BUFFER_ROW_BITS };
++
+ typedef struct GpuTexture {
+ 	const Texture *owner;
+ 	GLuint name;
+-	GLuint buffer;			// of a GL_TEXTURE_BUFFER: where its elements are
++	GLuint buffer;			// of a GL_TEXTURE_BUFFER: where its elements are; of one kept in rows: gputex_elements'
+ 	GLenum target;			// GL_TEXTURE_2D, _2D_ARRAY, _3D, _CUBE_MAP, _CUBE_MAP_ARRAY, _2D_MULTISAMPLE, _BUFFER
+ 	GLenum internal_format; // sized, as given to glTexStorage*
  	GLenum attachment;		// GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT or GL_DEPTH_STENCIL_ATTACHMENT
  	int format;				// the game's format number the storage was made for
  	int width, height, depth, levels, samples; // of the GL storage; depth counts layers or slices (6 for a cube map)
@@ -7572,7 +7858,11 @@ index 08ed3c2..a9f8887 100644
  	int cur_base_level;		// currently configured GL_TEXTURE_BASE_LEVEL on GL object
  	int cur_max_level;		// currently configured GL_TEXTURE_MAX_LEVEL on GL object
  	int skipped_levels;		// leading levels of the game's texture the GL storage leaves out
-@@ -67,6 +67,11 @@ void gputex_memory_epoch(uint64_t epoch);
++	bool in_rows;			// a buffer texture whose elements are in a GL_TEXTURE_2D, BUFFER_ROW to a row
+ 	bool integer;			// sampled and written as integers (isampler/usampler)
+ 	bool is_signed;			// of an integer format
+ 	bool srgb;
+@@ -67,6 +70,11 @@ void gputex_memory_epoch(uint64_t epoch);
  // it sees fit. False when it could not be done exactly.
  bool gputex_copy_in(GpuTexture *texture, const TextureView *view, const int32_t box[6], const void *data, ptrdiff_t stride);
  
@@ -7584,13 +7874,24 @@ index 08ed3c2..a9f8887 100644
  // After a gputex_copy_in that replaced all of `level` of a packaged 2D texture. With a VRAM budget the texels also go to
  // the level's place in the memory, so the texture can be evicted; without one (nothing is ever evicted) or when the
  // storage has no room for the level, the GL texture alone keeps it and the level is marked in copied_levels.
-@@ -92,6 +97,9 @@ size_t gputex_bytes(void);
+@@ -92,6 +100,20 @@ size_t gputex_bytes(void);
  // One line per texture the driver holds, for looking at where memory goes.
  void gputex_list(FILE *out);
  
 +// Probes GLES extensions for native hardware BC1-BC7 (S3TC, S3TC_SRGB, RGTC, BPTC) support.
 +void gputex_detect_extensions(void);
 +bool gputex_native_bcn_active(void);
++
++// Whether buffer textures made from now on are kept in the rows of a 2D texture (the default) or are GL buffer textures.
++// The game has its lights in one of 1 MiB and changes it in every frame. On an Adreno 740 (V@0676.53) no light reached a
++// cave: what the passes there gave is what they give, number for number, when that buffer texture reads as zeros. Why the
++// driver would have it so is not known; a 2D texture does without. debug.d2r.diag=tbo goes back to the buffer texture.
++void gputex_set_buffer_rows(bool enable);
++// The elements of a buffer texture as a GL buffer, for a shader that reads them as a storage buffer. Made when first
++// asked for and kept up to date by gputex_sync from then on. 0 for any other texture.
++GLuint gputex_elements(GpuTexture *texture);
++// What a buffer texture was last given, for diagnostics. NULL for any other texture.
++const void *gputex_elements_given(const GpuTexture *texture, size_t *bytes);
  // Enables or disables hardware-compressed BCn -> ETC2/EAC transcoding for eligible packaged textures.
  // Can also be controlled via the D2R_ETC2 environment variable (0 = off, 1 = on; default on).
  // D2R_ETC2_ARRAYS=1 (default off) extends it to the arrays the game copies such textures into.

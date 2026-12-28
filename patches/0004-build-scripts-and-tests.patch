@@ -2165,12 +2165,138 @@ index 0000000..cfc5a34
 +WEAK bool rt_bridge_consume_toggle_renderer(void) { return false; }
 +WEAK bool rt_bridge_take_screenshot_path(char *path, size_t size) { (void)path, (void)size; return false; }
 +WEAK void android_perf_register_tid(int role) { (void)role; }
+diff --git a/tests/buffertexcheck.c b/tests/buffertexcheck.c
+new file mode 100644
+index 0000000..30146eb
+--- /dev/null
++++ b/tests/buffertexcheck.c
+@@ -0,0 +1,120 @@
++// Buffer textures (the game's lights): what shaders read has to be what the game's memory holds, after any number of
++// changes with draws in between, whichever way GL has the elements. On a real host EGL OpenGL ES 3.2 context.
++#include "../runtime/gputex.c"
++#include "glctx.h"
++#include "rt.h"
++#include <assert.h>
++#include <stdarg.h>
++
++RtConfig rt_config;
++
++_Noreturn void rt_die(const char *fmt, ...) {
++	va_list args;
++	va_start(args, fmt);
++	vfprintf(stderr, fmt, args);
++	va_end(args);
++	exit(1);
++}
++void rt_trace(const char *fmt, ...) { (void)fmt; }
++
++enum { TEXELS = 2500, WORDS = TEXELS * 4 }; // two full rows and a part of a third
++
++static void (*real_sub_image)(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *);
++static int sub_images, sub_rows, first_row;
++static void counted_sub_image(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, const void *data) {
++	if (!sub_images++) first_row = y;
++	sub_rows += h;
++	real_sub_image(target, level, x, y, w, h, format, type, data);
++}
++
++static GLuint program_of(const char *fetch, const char *sampler) {
++	char text[1024];
++	snprintf(text, sizeof text, "#version 320 es\nprecision highp float; precision highp int;\nlayout(local_size_x = 1) in;\n"
++			 "uniform highp %s t;\nlayout(std430, binding = 0) buffer Out { vec4 o[]; };\n"
++			 "void main() { int i = int(gl_GlobalInvocationID.x); o[i] = %s; }\n", sampler, fetch);
++	GLuint shader = gl.CreateShader(GL_COMPUTE_SHADER), program = gl.CreateProgram();
++	gl.ShaderSource(shader, 1, (const char *[]){text}, NULL);
++	gl.CompileShader(shader);
++	gl.AttachShader(program, shader);
++	gl.LinkProgram(program);
++	GLint ok = 0;
++	gl.GetProgramiv(program, GL_LINK_STATUS, &ok);
++	assert(ok);
++	return program;
++}
++
++static void expect(const float *memory, GLuint buffer, const char *what) {
++	gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
++	const float *got = gl.MapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, WORDS * 4, GL_MAP_READ_BIT);
++	assert(got);
++	if (memcmp(got, memory, WORDS * 4)) rt_die("buffertexcheck: %s differs from the memory\n", what);
++	gl.UnmapBuffer(GL_SHADER_STORAGE_BUFFER);
++}
++
++static void check_way(bool rows) {
++	static _Alignas(4096) uint8_t memory[WORDS * 4 + 4096];
++	memset(memory, 0, sizeof memory);
++	// The end of the last row is past the texture: what follows it in the pool must not be read as its elements.
++	memset(memory + WORDS * 4, 0x7e, 4096);
++	float *lights = (float *)memory;
++	MemoryPool pool = {.memory = memory, .size = WORDS * 4};
++	Texture texture = {.pool = &pool, .storage_size = WORDS * 4,
++					   .shape = {.target = TARGET_BUFFER, .format = 46, .width = TEXELS, .height = 1, .depth = 1, .levels = 1, .samples = 1}};
++	gputex_set_buffer_rows(rows);
++	GpuTexture *g = gputex_get(&texture);
++	assert(g && g->in_rows == rows && g->target == (rows ? GL_TEXTURE_2D : GL_TEXTURE_BUFFER) && !uploadable((Entry *)g));
++	GLuint program = rows ? program_of("texelFetch(t, ivec2(i & 1023, i >> 10), 0)", "sampler2D") : program_of("texelFetch(t, i)", "samplerBuffer");
++	GLuint out, sampler;
++	gl.GenBuffers(1, &out);
++	gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, out);
++	gl.BufferData(GL_SHADER_STORAGE_BUFFER, WORDS * 4, NULL, GL_DYNAMIC_READ);
++	gl.GenSamplers(1, &sampler);
++	gl.SamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++	gl.SamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++	static const int changed[] = {-1, 0, 1024 * 4 + 1, WORDS - 1, 5, 5};
++	for (int step = 0; step < 6; step++) {
++		if (changed[step] >= 0) lights[changed[step]] = 1.5f + (float)step;
++		if (step == 4) for (int i = 0; i < WORDS; i++) lights[i] = (float)i + 0.25f; // all of it
++		gputex_memory_epoch(100u + (unsigned)step + (rows ? 1000u : 0u));
++		sub_images = sub_rows = 0;
++		assert(gputex_range_dirty(g, 0, 0));
++		gputex_sync(g);
++		if (rows) {
++			assert(sub_images == (step ? 1 : 0) && sub_rows == (step == 0 ? 0 : step == 4 ? 3 : 1));
++			if (step == 2) assert(first_row == 1);
++			if (step == 3) assert(first_row == 2);
++		}
++		sub_images = 0;
++		gputex_sync(g); // the same epoch: nothing goes up again
++		assert(!sub_images);
++		gl.UseProgram(program);
++		gl.ActiveTexture(GL_TEXTURE0);
++		gl.BindTexture(g->target, g->name);
++		gl.BindSampler(0, sampler);
++		gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, out);
++		gl.DispatchCompute(TEXELS, 1, 1);
++		gl.MemoryBarrier(GL_ALL_BARRIER_BITS);
++		expect(lights, out, rows ? "a texture in rows" : "a GL buffer texture");
++		if (step >= 2) { // asked for late, it has what came before
++			assert(gputex_elements(g));
++			expect(lights, gputex_elements(g), "the storage buffer");
++		}
++	}
++	size_t given = 0;
++	assert(gputex_elements_given(g, &given) && given == WORDS * 4);
++	assert(gl.GetError() == GL_NO_ERROR);
++	gputex_forget(&texture);
++	assert(!gputex_find(&texture));
++}
++
++int main(void) {
++	int w = 64, h = 64;
++	if (!glctx_open(&w, &h) || !gl_load(glctx_lookup)) rt_die("buffertexcheck: no OpenGL ES context\n");
++	gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
++	real_sub_image = gl.TexSubImage2D;
++	gl.TexSubImage2D = counted_sub_image;
++	assert(!gputex_elements(NULL) && !gputex_elements_given(NULL, &(size_t){0}));
++	check_way(true);
++	check_way(false);
++	puts("buffertexcheck ok");
++}
 diff --git a/tests/host_checks.sh b/tests/host_checks.sh
 new file mode 100644
-index 0000000..f9871da
+index 0000000..f832df7
 --- /dev/null
 +++ b/tests/host_checks.sh
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,59 @@
 +#!/bin/sh
 +# The checks that need neither the Linux loader (it does not link in this tree, which builds the Android library) nor
 +# a device: renderer, save data, memory, controller, audio, companion screen, tools and shader translator.
@@ -2213,6 +2339,7 @@ index 0000000..f9871da
 +add mxopt "shader optimizer" 'python3 tools/shader/test_mx_opt.py'
 +if [ "${SKIP_HOST_EGL:-0}" != 1 ]; then
 +	c texlimit "renderer: texture limit" "-Iruntime $SEC tests/texlimitcheck.c tools/host/glctx_egl.c runtime/gl.c runtime/gputex.c runtime/blocks.c runtime/nvncopy.c tests/bridge_stub.c -lEGL -lGLESv2 -ldl -lm -pthread" --require-stale-fix
++	c buffertex "renderer: buffer textures" "tests/buffertexcheck.c $(echo "$GL" | sed "s@runtime/gputex.c @@")"
 +	c mipcopy "renderer: copied mip levels" "tests/mipcopycheck.c runtime/gpu.c $GL"
 +	c texcopy "renderer: drawn texture copies" "tests/texcopycheck.c runtime/gpu.c $GL"
 +	c gpustate "renderer: buffers a shader wrote" "tests/gpustatecheck.c $GL"

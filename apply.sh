@@ -6,7 +6,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 TARGET="${1:-d2r-thor}"
 SOURCE="${D2R_HANDHELD:-https://github.com/yazzang-homelab/d2r-handheld.git}"
 BASE=792ffa6ae2c76edda619897f52e6dc3119487268
-RESULT=eef38bdf1dcb8691db95c57f6f5afc06fc38f0ec # the tree the patches must lead to
+RESULT=608d12aaa690382046399cb8f554b3cc374974b8 # the tree the patches must lead to
 
 [ ! -e "$TARGET" ] || { echo "apply.sh: $TARGET exists already" >&2; exit 1; }
 git clone --quiet "$SOURCE" "$TARGET"
