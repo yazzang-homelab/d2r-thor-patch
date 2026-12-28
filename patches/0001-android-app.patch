@@ -328,10 +328,10 @@ index 0000000000000000000000000000000000000000..5f3fd7ab70e402aa966401bc22471b39
 +</resources>
 diff --git a/android/src/com/d2r/thor/BagTab.java b/android/src/com/d2r/thor/BagTab.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..70d4e99bb360c29e02790f50c8501c26c89cda05
+index 0000000000000000000000000000000000000000..dbd544ed34434e238de47df4fd21ea85b462657e
 --- /dev/null
 +++ b/android/src/com/d2r/thor/BagTab.java
-@@ -0,0 +1,843 @@
+@@ -0,0 +1,849 @@
 +package com.d2r.thor;
 +
 +import android.graphics.Bitmap;
@@ -1002,7 +1002,7 @@ index 0000000000000000000000000000000000000000..70d4e99bb360c29e02790f50c8501c26
 +            for (int i = 0; i < 6; i++) {
 +                if (subPills[i].contains(tx, ty)) {
 +                    if (i == 5) {
-+                        NativeBridge.triggerDeckAction(NativeBridge.ACT_OPEN_INVENTORY, 0);
++                        host.openGameScreen(NativeBridge.ACT_OPEN_INVENTORY);
 +                        host.triggerHaptic(false);
 +                        host.spawnShockwave(subPills[i].centerX(), subPills[i].centerY(), SanctuaryTheme.GOLD_BRIGHT);
 +                        state.showToast(ko ? "게임 인벤토리 토글" : "Toggled In-Game Inventory", 1000);
@@ -1106,7 +1106,13 @@ index 0000000000000000000000000000000000000000..70d4e99bb360c29e02790f50c8501c26
 +        }
 +        if (subMode == MODE_MERC) {
 +            if (rightBtnC.contains(tx, ty)) {
-+                NativeBridge.triggerDeckAction(NativeBridge.ACT_OPEN_MERC, 0);
++                // With no mercenary the game's menu has no such screen, and the same presses end at Save and Exit's.
++                if (state.inventory.isValid() && !state.inventory.mercHired && !state.telemetry.hasLiveMerc()) {
++                    state.showToast(ko ? "활동 중인 용병이 없습니다" : "No active mercenary", 1200);
++                } else {
++                    host.openGameScreen(NativeBridge.ACT_OPEN_MERC);
++                    state.showToast(ko ? "게임 용병창 열기" : "Opened In-Game Mercenary", 1000);
++                }
 +                host.triggerHaptic(false);
 +                return true;
 +            }
@@ -2266,10 +2272,10 @@ index 0000000000000000000000000000000000000000..b4f84d0e0d80326849ebc3e0b19f7466
 +}
 diff --git a/android/src/com/d2r/thor/CombatTab.java b/android/src/com/d2r/thor/CombatTab.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..bea362f5b87fa4dc6493ff61362f9e8148f81bba
+index 0000000000000000000000000000000000000000..94526e63c372e2791e3ad16297b0d8419390be8f
 --- /dev/null
 +++ b/android/src/com/d2r/thor/CombatTab.java
-@@ -0,0 +1,779 @@
+@@ -0,0 +1,784 @@
 +package com.d2r.thor;
 +
 +import android.graphics.Bitmap;
@@ -2856,6 +2862,11 @@ index 0000000000000000000000000000000000000000..bea362f5b87fa4dc6493ff61362f9e81
 +        }
 +    }
 +
++    /** Show Loot holds L1, and the game's menu goes from screen to screen by presses of L1: let go of it. */
++    void releaseLootLatch() {
++        if (holdCtrl.isLootLatched()) holdCtrl.setLootLatched(false);
++    }
++
 +    @Override
 +    public void onDeactivate() {
 +        if (lastHost != null) lastHost.removeCallbacks(bar2PromoteTask);
@@ -3051,10 +3062,10 @@ index 0000000000000000000000000000000000000000..bea362f5b87fa4dc6493ff61362f9e81
 +}
 diff --git a/android/src/com/d2r/thor/D2rGameActivity.java b/android/src/com/d2r/thor/D2rGameActivity.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..40ce933472651a61406393c11aa3ab2107029b60
+index 0000000000000000000000000000000000000000..1ab6613c047e43a32d74788d5936a5b95dccd33a
 --- /dev/null
 +++ b/android/src/com/d2r/thor/D2rGameActivity.java
-@@ -0,0 +1,1234 @@
+@@ -0,0 +1,1240 @@
 +package com.d2r.thor;
 +
 +import android.app.Activity;
@@ -4276,6 +4287,12 @@ index 0000000000000000000000000000000000000000..40ce933472651a61406393c11aa3ab21
 +    }
 +
 +    @Override
++    public void openGameScreen(int action) {
++        SanctuaryDeckView dv = activeDeckView();
++        if (dv != null) dv.openGameScreen(action);
++    }
++
++    @Override
 +    public void postDelayed(Runnable action, long delayMs) {
 +        if (!destroyed && action != null) {
 +            uiHandler.postDelayed(action, Math.max(0L, delayMs));
@@ -4658,10 +4675,10 @@ index 0000000000000000000000000000000000000000..95c4682aaa730591197218fdea3eeabb
 +}
 diff --git a/android/src/com/d2r/thor/DeckTab.java b/android/src/com/d2r/thor/DeckTab.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..26e47365f50ca2563529a4cae6c9c3a4847f61e3
+index 0000000000000000000000000000000000000000..29fb169ea7fdb24fb97dfb560d65db77e6256991
 --- /dev/null
 +++ b/android/src/com/d2r/thor/DeckTab.java
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,45 @@
 +package com.d2r.thor;
 +
 +import android.graphics.Canvas;
@@ -4693,6 +4710,8 @@ index 0000000000000000000000000000000000000000..26e47365f50ca2563529a4cae6c9c3a4
 +        void rescanGameData();
 +        void saveSettings();
 +        void switchTab(int tabIndex);
++        /** Opens a screen of the game's own menu: one of NativeBridge.ACT_OPEN_*. */
++        void openGameScreen(int action);
 +        default void postDelayed(Runnable action, long delayMs) {}
 +        default void removeCallbacks(Runnable action) {}
 +    }
@@ -7190,7 +7209,7 @@ index 0000000000000000000000000000000000000000..6c4ee7c4af687b62319e219bef63ee26
 +}
 diff --git a/android/src/com/d2r/thor/GrimoireTab.java b/android/src/com/d2r/thor/GrimoireTab.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..7a9819c84e655bec05d29c374f0d7eb30fe79d22
+index 0000000000000000000000000000000000000000..cdd6a4eaeb7d94f667f1684889e20f8f3b1ff74b
 --- /dev/null
 +++ b/android/src/com/d2r/thor/GrimoireTab.java
 @@ -0,0 +1,403 @@
@@ -7558,7 +7577,7 @@ index 0000000000000000000000000000000000000000..7a9819c84e655bec05d29c374f0d7eb3
 +        float ty = ev.getY();
 +
 +        if (gameCharBtn.contains(tx, ty)) {
-+            NativeBridge.triggerDeckAction(NativeBridge.ACT_OPEN_CHAR, 0);
++            host.openGameScreen(NativeBridge.ACT_OPEN_CHAR);
 +            host.requestImmediateLivePoll();
 +            host.triggerHaptic(false);
 +            host.spawnShockwave(gameCharBtn.centerX(), gameCharBtn.centerY(), SanctuaryTheme.GOLD_BRIGHT);
@@ -9422,10 +9441,10 @@ index 0000000000000000000000000000000000000000..adbd3f397d2263e4f8710ca52a87825a
 +}
 diff --git a/android/src/com/d2r/thor/SanctuaryDeckView.java b/android/src/com/d2r/thor/SanctuaryDeckView.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..844aa8dd2150de8e4bb803637984c0de33aac2b9
+index 0000000000000000000000000000000000000000..5a6962d7fe3720942371307324adeb309f496e6e
 --- /dev/null
 +++ b/android/src/com/d2r/thor/SanctuaryDeckView.java
-@@ -0,0 +1,863 @@
+@@ -0,0 +1,868 @@
 +package com.d2r.thor;
 +
 +import android.content.Context;
@@ -9587,6 +9606,11 @@ index 0000000000000000000000000000000000000000..844aa8dd2150de8e4bb803637984c0de
 +    protected void onDetachedFromWindow() {
 +        stopLoop();
 +        super.onDetachedFromWindow();
++    }
++
++    public void openGameScreen(int action) {
++        combatTab.releaseLootLatch();
++        NativeBridge.triggerDeckAction(action, 0);
 +    }
 +
 +    public void switchTab(int idx) {
@@ -13416,7 +13440,7 @@ index 0000000000000000000000000000000000000000..e21bcb71875c5fa267e49ee5b792ca2c
 +}
 diff --git a/android/src/com/d2r/thor/SkillsTab.java b/android/src/com/d2r/thor/SkillsTab.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..c61abe50b7a01ed88ea96fe3f7f466213d45933f
+index 0000000000000000000000000000000000000000..718b6b90852f5daf696f2c155037a1d53ca3d986
 --- /dev/null
 +++ b/android/src/com/d2r/thor/SkillsTab.java
 @@ -0,0 +1,581 @@
@@ -13920,7 +13944,7 @@ index 0000000000000000000000000000000000000000..c61abe50b7a01ed88ea96fe3f7f46621
 +
 +        // 3. Open In-Game Skill Tree
 +        if (openGameBtn.contains(tx, ty) || gameTreeBtn.contains(tx, ty) || ptsPill.contains(tx, ty)) {
-+            NativeBridge.triggerDeckAction(NativeBridge.ACT_OPEN_SKILLS, 0);
++            host.openGameScreen(NativeBridge.ACT_OPEN_SKILLS);
 +            host.requestImmediateLivePoll();
 +            host.triggerHaptic(false);
 +            host.spawnShockwave(tx, ty, SanctuaryTheme.GOLD_BRIGHT);
@@ -13939,7 +13963,7 @@ index 0000000000000000000000000000000000000000..c61abe50b7a01ed88ea96fe3f7f46621
 +                host.triggerHaptic(true);
 +                host.spawnShockwave(castBtn.centerX(), castBtn.centerY(), SanctuaryStrings.treeAccent(cls, selectedTree));
 +            } else {
-+                NativeBridge.triggerDeckAction(NativeBridge.ACT_OPEN_SKILLS, 0);
++                host.openGameScreen(NativeBridge.ACT_OPEN_SKILLS);
 +                host.triggerHaptic(false);
 +                state.showToast(ko ? "게임 스킬창에서 단축키를 지정하세요" : "Bind skill in-game to quick-cast", 1300);
 +            }
@@ -15169,7 +15193,7 @@ index 0000000000000000000000000000000000000000..a440698353ead8062baf1223176400d9
 +}
 diff --git a/core/ds_bridge.h b/core/ds_bridge.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..84eb55f04e24d6901a68c455317166526b01029f
+index 0000000000000000000000000000000000000000..c24f43a46fb3e9d0f7cce47f20af630bfa67d0f0
 --- /dev/null
 +++ b/core/ds_bridge.h
 @@ -0,0 +1,657 @@
@@ -15441,7 +15465,7 @@ index 0000000000000000000000000000000000000000..84eb55f04e24d6901a68c45531716652
 +	DS_ACT_OPEN_CHAR        = 44,
 +	DS_ACT_OPEN_MERC        = 45,
 +	DS_ACT_OPEN_QUESTS      = 46,
-+	DS_ACT_OPEN_WAYPOINT    = 47,
++	DS_ACT_OPEN_WAYPOINT    = 47,  /* Nothing: the game's menu has no such screen */
 +	DS_ACT_OPEN_PARTY       = 48,
 +	DS_ACT_COUNT            = 49
 +} D2rDeckAction;
@@ -18581,10 +18605,10 @@ index 0000000000000000000000000000000000000000..bd5f34aededa63b4af583cdbfce8c7ff
 +#endif /* D2R_DS_FARM_H */
 diff --git a/core/ds_input.c b/core/ds_input.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..7c95afc0706171651288921c351dda2b0b456e5b
+index 0000000000000000000000000000000000000000..99a7df40b01b5f77c35057adf00b09984f189c6d
 --- /dev/null
 +++ b/core/ds_input.c
-@@ -0,0 +1,483 @@
+@@ -0,0 +1,464 @@
 +/*
 + * ds_input.c - Zero-malloc Dual-Screen input merger & deterministic macro sequencer.
 + */
@@ -18726,6 +18750,25 @@ index 0000000000000000000000000000000000000000..7c95afc0706171651288921c351dda2b
 +	return ds_input_enqueue_macro(st, act_id, seq, 3);
 +}
 +
++/*
++ * Opens the game's menu at one of its screens. Their order is that of "panels" in the game's
++ * Controller/UISwitcherHD.json:
++ *   party, quest_log, character, inventory, skills_tree, hireling_inventory, pause
++ * Plus always opens the inventory (rememberLastPanel is false there); R1 goes one to the right, L1 one to the left.
++ * The game leaves out screens there is nothing for: with no mercenary, "right 2" is the pause menu.
++ * Waypoints are not among them: DS_ACT_OPEN_WAYPOINT does nothing.
++ */
++static int ds_open_screen(D2rInputState *st, uint32_t act_id, int right) {
++	D2rMacroStep seq[DS_MACRO_MAX_STEPS];
++	uint64_t shoulder = right < 0 ? DS_NPAD_L1 : DS_NPAD_R1;
++	uint32_t n = 0, moves = (uint32_t)(right < 0 ? -right : right);
++
++	st->loot_latch = 0u; /* a held L1 would keep the game from seeing the next one */
++	seq[n++] = ds_step(DS_NPAD_PLUS, 60, moves ? 140 : 40);
++	while (moves--) seq[n++] = ds_step(shoulder, 50, moves ? 90 : 40);
++	return ds_input_enqueue_macro(st, act_id, seq, n);
++}
++
 +int ds_input_trigger_action(D2rInputState *st, uint32_t action_id, uint8_t arg) {
 +	static const uint64_t belt_bits[4] = {
 +		DS_NPAD_DPAD_LEFT,  /* Slot 1 */
@@ -18832,50 +18875,12 @@ index 0000000000000000000000000000000000000000..7c95afc0706171651288921c351dda2b
 +	case DS_ACT_STASH_TAB_NEXT:
 +		seq[0] = ds_step(DS_NPAD_R1, 55, 25);
 +		return ds_input_enqueue_macro(st, action_id, seq, 1);
-+	case DS_ACT_OPEN_INVENTORY:
-+		/* Switch D2R controller: Plus opens Character/Inventory menu straight to Inventory tab */
-+		seq[0] = ds_step(DS_NPAD_PLUS, 60, 40);
-+		return ds_input_enqueue_macro(st, action_id, seq, 1);
-+	case DS_ACT_OPEN_SKILLS:
-+		/* Switch D2R controller: Plus (Inventory) -> R1 -> R1 (Skill Tree tab) */
-+		seq[n++] = ds_step(DS_NPAD_PLUS, 60, 140);
-+		seq[n++] = ds_step(DS_NPAD_R1, 50, 90);
-+		seq[n++] = ds_step(DS_NPAD_R1, 50, 40);
-+		return ds_input_enqueue_macro(st, action_id, seq, n);
-+	case DS_ACT_OPEN_CHAR:
-+		/* Switch D2R controller: Plus (Inventory) -> R1 (Character Stats tab) */
-+		seq[n++] = ds_step(DS_NPAD_PLUS, 60, 140);
-+		seq[n++] = ds_step(DS_NPAD_R1, 50, 40);
-+		return ds_input_enqueue_macro(st, action_id, seq, n);
-+	case DS_ACT_OPEN_MERC:
-+		/* Switch D2R controller: Plus -> R1 x3 (Mercenary tab) */
-+		seq[n++] = ds_step(DS_NPAD_PLUS, 60, 140);
-+		seq[n++] = ds_step(DS_NPAD_R1, 50, 90);
-+		seq[n++] = ds_step(DS_NPAD_R1, 50, 90);
-+		seq[n++] = ds_step(DS_NPAD_R1, 50, 40);
-+		return ds_input_enqueue_macro(st, action_id, seq, n);
-+	case DS_ACT_OPEN_QUESTS:
-+		/* Switch D2R controller: Plus -> R1 x4 (Quests tab) */
-+		seq[n++] = ds_step(DS_NPAD_PLUS, 60, 140);
-+		seq[n++] = ds_step(DS_NPAD_R1, 50, 90);
-+		seq[n++] = ds_step(DS_NPAD_R1, 50, 90);
-+		seq[n++] = ds_step(DS_NPAD_R1, 50, 90);
-+		seq[n++] = ds_step(DS_NPAD_R1, 50, 40);
-+		return ds_input_enqueue_macro(st, action_id, seq, n);
-+	case DS_ACT_OPEN_WAYPOINT:
-+		/* Switch D2R controller: Plus -> R1 x5 (Waypoints tab) */
-+		seq[n++] = ds_step(DS_NPAD_PLUS, 60, 140);
-+		seq[n++] = ds_step(DS_NPAD_R1, 50, 90);
-+		seq[n++] = ds_step(DS_NPAD_R1, 50, 90);
-+		seq[n++] = ds_step(DS_NPAD_R1, 50, 90);
-+		seq[n++] = ds_step(DS_NPAD_R1, 50, 90);
-+		seq[n++] = ds_step(DS_NPAD_R1, 50, 40);
-+		return ds_input_enqueue_macro(st, action_id, seq, n);
-+	case DS_ACT_OPEN_PARTY:
-+		/* Switch D2R controller: Plus -> L1 (Party / Options wrap) */
-+		seq[n++] = ds_step(DS_NPAD_PLUS, 60, 140);
-+		seq[n++] = ds_step(DS_NPAD_L1, 50, 40);
-+		return ds_input_enqueue_macro(st, action_id, seq, n);
++	case DS_ACT_OPEN_INVENTORY: return ds_open_screen(st, action_id, 0);
++	case DS_ACT_OPEN_SKILLS:    return ds_open_screen(st, action_id, 1);
++	case DS_ACT_OPEN_MERC:      return ds_open_screen(st, action_id, 2);
++	case DS_ACT_OPEN_CHAR:      return ds_open_screen(st, action_id, -1);
++	case DS_ACT_OPEN_QUESTS:    return ds_open_screen(st, action_id, -2);
++	case DS_ACT_OPEN_PARTY:     return ds_open_screen(st, action_id, -3);
 +	case DS_ACT_CUSTOM_MACRO_1:
 +	case DS_ACT_CUSTOM_MACRO_2:
 +	case DS_ACT_CUSTOM_MACRO_3:
