@@ -1,5 +1,5 @@
 diff --git a/THIRD_PARTY_NOTICES.md b/THIRD_PARTY_NOTICES.md
-index 0b89dd08c6ca781d3888fb2a40ea5090ce3131be..399a901556c42c137e49552d8de4997b2e7fbd90 100644
+index 0b89dd0..399a901 100644
 --- a/THIRD_PARTY_NOTICES.md
 +++ b/THIRD_PARTY_NOTICES.md
 @@ -1,6 +1,6 @@
@@ -12,7 +12,7 @@ index 0b89dd08c6ca781d3888fb2a40ea5090ce3131be..399a901556c42c137e49552d8de4997b
  
 diff --git a/scripts/deploy_evo.sh b/scripts/deploy_evo.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..b4a8a6e4329b4e2d7fa31fa7ef7d95ba23c4d891
+index 0000000..b4a8a6e
 --- /dev/null
 +++ b/scripts/deploy_evo.sh
 @@ -0,0 +1,478 @@
@@ -496,7 +496,7 @@ index 0000000000000000000000000000000000000000..b4a8a6e4329b4e2d7fa31fa7ef7d95ba
 +log "  - $OUT_DIR/evo_overlay_vault.png"
 diff --git a/scripts/make_assets.sh b/scripts/make_assets.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..c2609d9ddff2d8aa44fb97519830fa6e3384ae8f
+index 0000000..c2609d9
 --- /dev/null
 +++ b/scripts/make_assets.sh
 @@ -0,0 +1,24 @@
@@ -526,7 +526,7 @@ index 0000000000000000000000000000000000000000..c2609d9ddff2d8aa44fb97519830fa6e
 +done
 diff --git a/scripts/verify_thor.sh b/scripts/verify_thor.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..e2760d9d666e9644b355cc0857383557dd55d0b2
+index 0000000..e2760d9
 --- /dev/null
 +++ b/scripts/verify_thor.sh
 @@ -0,0 +1,240 @@
@@ -772,7 +772,7 @@ index 0000000000000000000000000000000000000000..e2760d9d666e9644b355cc0857383557
 +log "PASS: Dual-screen surfaces active, focus locked on displayId=${TOP_LOGICAL_ID}, 0 GL 0x0500 errors, 0 crashes/ANRs, screenshots saved in $OUT_DIR"
 diff --git a/tests/HostJavaTests.java b/tests/HostJavaTests.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..6aa4bc1e0c9e8f5c5844af95ae31694431d9888c
+index 0000000..6aa4bc1
 --- /dev/null
 +++ b/tests/HostJavaTests.java
 @@ -0,0 +1,1371 @@
@@ -2149,7 +2149,7 @@ index 0000000000000000000000000000000000000000..6aa4bc1e0c9e8f5c5844af95ae316944
 +}
 diff --git a/tests/bridge_stub.c b/tests/bridge_stub.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..cfc5a34c7b7465a0f300e65295d7929b7dd8df52
+index 0000000..cfc5a34
 --- /dev/null
 +++ b/tests/bridge_stub.c
 @@ -0,0 +1,12 @@
@@ -2167,7 +2167,7 @@ index 0000000000000000000000000000000000000000..cfc5a34c7b7465a0f300e65295d7929b
 +WEAK void android_perf_register_tid(int role) { (void)role; }
 diff --git a/tests/host_checks.sh b/tests/host_checks.sh
 new file mode 100644
-index 0000000000000000000000000000000000000000..f9871da786955f1ed4a2741d4220bb3104ac28b8
+index 0000000..f9871da
 --- /dev/null
 +++ b/tests/host_checks.sh
 @@ -0,0 +1,58 @@
@@ -2229,9 +2229,35 @@ index 0000000000000000000000000000000000000000..f9871da786955f1ed4a2741d4220bb31
 +done <"$STAGE/list"
 +[ $fail = 0 ] && echo "ALL PASS (host only, no device)" || echo FAILURES
 +exit $fail
+diff --git a/tests/nvncopy.c b/tests/nvncopy.c
+index 8963798..903b8e0 100644
+--- a/tests/nvncopy.c
++++ b/tests/nvncopy.c
+@@ -205,6 +205,21 @@ int main(void) {
+ 	Texture small = make(r8, TARGET_2D, 8, 8, 1, 1, 16);
+ 	DIES(nvn_copy_texels(&small, NULL, (int32_t[6]){0, 0, 0, 8, 8, 1}, (uint64_t)(uintptr_t)src, 0, 0, false));
+ 	test_texture_copies(r8, bc);
++	// Packaged 2D arrays: layers are aligned to whole blocks of GOBs, matching nvn_packaged_layer_bytes.
++	TextureShape s72 = {.target = TARGET_2D_ARRAY, .format = 72, .width = 256, .height = 256, .depth = 10, .levels = 9, .packaged_layout = 0x1000700000003ull};
++	assert(nvn_packaged_layer_bytes(&s72) == 90112);
++	assert(nvn_packaged_level_offset(&s72, 0, 0) == 0);
++	assert(nvn_packaged_level_offset(&s72, 0, 1) == 65536);
++	assert(nvn_packaged_level_offset(&s72, 0, 4) == 0x15400);
++	assert(nvn_packaged_level_offset(&s72, 0, 5) == 0x15600);
++	assert(nvn_packaged_level_offset(&s72, 1, 0) == 90112);
++	assert(nvn_packaged_level_offset(&s72, 9, 0) == 9 * 90112);
++	assert(nvn_packaged_level_offset(&s72, 9, 8) + nvn_packaged_level(&s72, 8, NULL, NULL) <= nvn_packaged_layer_bytes(&s72) * 10);
++	TextureShape s73 = {.target = TARGET_2D_ARRAY, .format = 73, .width = 32, .height = 32, .depth = 200, .levels = 6, .packaged_layout = 0x1000700000000ull};
++	assert(nvn_packaged_layer_bytes(&s73) == 3072);
++	assert(nvn_packaged_level_offset(&s73, 0, 0) == 0);
++	assert(nvn_packaged_level_offset(&s73, 1, 0) == 3072);
++	assert(nvn_packaged_level_offset(&s73, 199, 0) == 199 * 3072);
+ 	puts("nvncopy ok");
+ 	return 0;
+ }
 diff --git a/tests/rgtc_copy_check.c b/tests/rgtc_copy_check.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..119347a7618431fd9b10b78a978e876d8c5184d4
+index 0000000..119347a
 --- /dev/null
 +++ b/tests/rgtc_copy_check.c
 @@ -0,0 +1,450 @@
@@ -2685,8 +2711,40 @@ index 0000000000000000000000000000000000000000..119347a7618431fd9b10b78a978e876d
 +	printf("rgtc_copy_check: ALL 8 GLES 3.2 TESTS PASSED\n");
 +	return 0;
 +}
+diff --git a/tests/rtfixture.c b/tests/rtfixture.c
+index df1758f..7694b76 100644
+--- a/tests/rtfixture.c
++++ b/tests/rtfixture.c
+@@ -1170,6 +1170,27 @@ static int test_nvn_objects(void) {
+ 	CHECK(10, NVN(size_t, TextureBuilderGetStorageSize, const void *)(builder) == 400 &&
+ 				  NVN(uint8_t, TextureInitialize, void *, const void *)(world.textures[3], builder) == 1);
+ 
++	// A packaged 2D array uses the block-linear layer stride in nvnTextureGetViewOffset.
++	_Alignas(16) uint8_t pkg_tex[0xc0];
++	uint64_t pkg_layout = 0x1000700000000ull;
++	NVN(void, TextureBuilderSetDevice, void *, void *)(builder, world.device);
++	NVN(void, TextureBuilderSetDefaults, void *)(builder);
++	NVN(void, TextureBuilderSetTarget, void *, int)(builder, 4);
++	NVN(void, TextureBuilderSetFormat, void *, int)(builder, 73);
++	NVN(void, TextureBuilderSetWidth, void *, int)(builder, 32);
++	NVN(void, TextureBuilderSetHeight, void *, int)(builder, 32);
++	NVN(void, TextureBuilderSetDepth, void *, int)(builder, 4);
++	NVN(void, TextureBuilderSetLevels, void *, int)(builder, 6);
++	NVN(void, TextureBuilderSetPackagedTextureLayout, void *, const uint64_t *)(builder, &pkg_layout);
++	size_t pkg_size = NVN(size_t, TextureBuilderGetStorageSize, const void *)(builder);
++	NVN(void, TextureBuilderSetStorage, void *, const void *, ptrdiff_t)(builder, world.pool, 0x14000);
++	CHECK(13, pkg_size == 12288 &&
++				  NVN(uint8_t, TextureInitialize, void *, const void *)(pkg_tex, builder) == 1 &&
++				  NVN(size_t, TextureGetStorageSize, const void *)(pkg_tex) == 12288 &&
++				  view_offset(pkg_tex, 0, 1) == 3072 &&
++				  view_offset(pkg_tex, 0, 3) == 9216);
++	NVN(void, TextureFinalize, void *)(pkg_tex);
++
+ 	// A view reports its layers only when they were set.
+ 	_Alignas(8) uint8_t view[0x28];
+ 	int first = -1, count = -1;
 diff --git a/tests/run.sh b/tests/run.sh
-index ecb8b5c7f24f581fb1eab2896605af318664c459..5689ebc8f4374f6ee4552385c92403f29bf5c85b 100644
+index ecb8b5c..5689ebc 100644
 --- a/tests/run.sh
 +++ b/tests/run.sh
 @@ -62,6 +62,7 @@ report() { # report <name> <label when it passed> [label when it failed]: shows
@@ -2707,10 +2765,10 @@ index ecb8b5c7f24f581fb1eab2896605af318664c459..5689ebc8f4374f6ee4552385c92403f2
  from mx_ops import Emit
 diff --git a/tests/samplercheck.c b/tests/samplercheck.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..9534e37129be8b10bc474b284a854fc9dfb986f7
+index 0000000..2550a43
 --- /dev/null
 +++ b/tests/samplercheck.c
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,56 @@
 +// The filters textures are read with. OpenGL ES reads zeros from a depth texture that is filtered without being
 +// compared, and from an integer one that is filtered at all.
 +#include <assert.h>
@@ -2743,21 +2801,32 @@ index 0000000000000000000000000000000000000000..9534e37129be8b10bc474b284a854fc9
 +
 +	// What the game reads its depth with to sort the lights: filtered between texels and levels.
 +	static SamplerState linear = {.min_filter = 5, .mag_filter = 1, .compare_mode = 1, .max_anisotropy = 4};
-+	GLuint colour = sampler_object(&linear, false, false), depth = sampler_object(&linear, false, true), shadow = sampler_object(&linear, true, true);
++	GLuint colour = sampler_object(&linear, false, false, false), depth = sampler_object(&linear, false, true, false), shadow = sampler_object(&linear, true, true, false);
 +	assert(colour != depth && depth != shadow && colour != shadow);
 +	assert(min_filter[colour] == GL_LINEAR_MIPMAP_LINEAR && mag_filter[colour] == GL_LINEAR && anisotropy[colour] > 1);
 +	assert(min_filter[depth] == GL_NEAREST_MIPMAP_NEAREST && mag_filter[depth] == GL_NEAREST && !compare_mode[depth] && !anisotropy[depth]);
 +	// A comparison may be filtered: soft shadow edges stay.
 +	assert(min_filter[shadow] == GL_LINEAR_MIPMAP_LINEAR && mag_filter[shadow] == GL_LINEAR && compare_mode[shadow] == GL_COMPARE_REF_TO_TEXTURE);
 +	// Asked for again, each is the one made before.
-+	assert(sampler_object(&linear, false, false) == colour && sampler_object(&linear, false, true) == depth && sampler_object(&linear, true, true) == shadow);
++	assert(sampler_object(&linear, false, false, false) == colour && sampler_object(&linear, false, true, false) == depth && sampler_object(&linear, true, true, false) == shadow);
++	// Single-level textures and single-level views collapse mipmap min-filters for GLES 3.2 drivers.
++	GLuint colour_1 = sampler_object(&linear, false, false, true), depth_1 = sampler_object(&linear, false, true, true), shadow_1 = sampler_object(&linear, true, true, true);
++	assert(colour_1 != colour && depth_1 != depth && shadow_1 != shadow);
++	assert(colour_1 != depth_1 && depth_1 != shadow_1 && colour_1 != shadow_1);
++	assert(min_filter[colour_1] == GL_LINEAR && mag_filter[colour_1] == GL_LINEAR && anisotropy[colour_1] > 1);
++	assert(min_filter[depth_1] == GL_NEAREST && mag_filter[depth_1] == GL_NEAREST && !compare_mode[depth_1] && !anisotropy[depth_1]);
++	assert(min_filter[shadow_1] == GL_LINEAR && mag_filter[shadow_1] == GL_LINEAR && compare_mode[shadow_1] == GL_COMPARE_REF_TO_TEXTURE);
++	assert(sampler_object(&linear, false, false, true) == colour_1 && sampler_object(&linear, false, true, true) == depth_1 && sampler_object(&linear, true, true, true) == shadow_1);
++	static SamplerState mip_nearest = {.min_filter = 2, .mag_filter = 0};
++	GLuint mn_1 = sampler_object(&mip_nearest, false, false, true);
++	assert(min_filter[mn_1] == GL_NEAREST && mag_filter[mn_1] == GL_NEAREST);
 +	static SamplerState plain = {.min_filter = 1, .mag_filter = 1};
-+	assert(min_filter[sampler_object(&plain, false, true)] == GL_NEAREST);
-+	assert(made == 4);
++	assert(min_filter[sampler_object(&plain, false, true, false)] == GL_NEAREST);
++	assert(made == 8);
 +	puts("samplercheck ok");
 +}
 diff --git a/tests/savecheck.c b/tests/savecheck.c
-index 666788ab8ea591f4b17d0811d7bfcf624e6169c3..9ee18437bf49acb09ee28e2d26c58f62cdcfd364 100644
+index 666788a..9ee1843 100644
 --- a/tests/savecheck.c
 +++ b/tests/savecheck.c
 @@ -821,7 +821,12 @@ static void syncs_of_an_autosave(void) {
@@ -2776,7 +2845,7 @@ index 666788ab8ea591f4b17d0811d7bfcf624e6169c3..9ee18437bf49acb09ee28e2d26c58f62
  }
 diff --git a/tests/test_ds_core.c b/tests/test_ds_core.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..ddb9eeb391f6d52abb6e7b294a464f721da8a110
+index 0000000..ddb9eeb
 --- /dev/null
 +++ b/tests/test_ds_core.c
 @@ -0,0 +1,614 @@
@@ -3396,7 +3465,7 @@ index 0000000000000000000000000000000000000000..ddb9eeb391f6d52abb6e7b294a464f72
 +}
 diff --git a/tests/test_live_mem.c b/tests/test_live_mem.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..a2c45e5ea5059c7ede0421a9e5d98b19ce92cf6f
+index 0000000..a2c45e5
 --- /dev/null
 +++ b/tests/test_live_mem.c
 @@ -0,0 +1,1296 @@
@@ -4697,7 +4766,7 @@ index 0000000000000000000000000000000000000000..a2c45e5ea5059c7ede0421a9e5d98b19
 +	return g_fail == 0 ? 0 : 1;
 +}
 diff --git a/tests/texcopycheck.c b/tests/texcopycheck.c
-index f36ba16dc6fca6d4f0a479db17da0ff8ed2a88bc..683308abe71eb55b96176235a2e6405b3ac02cb3 100644
+index f36ba16..683308a 100644
 --- a/tests/texcopycheck.c
 +++ b/tests/texcopycheck.c
 @@ -133,31 +133,37 @@ static void check_format(int format, bool arrays) {
@@ -4750,7 +4819,7 @@ index f36ba16dc6fca6d4f0a479db17da0ff8ed2a88bc..683308abe71eb55b96176235a2e6405b
 +	return failed != 0;
  }
 diff --git a/tests/unseencheck.c b/tests/unseencheck.c
-index 38f95c6ee5ffb435a0d01e9436396f78e727377e..619f01f576c051c91f9de069f66fe489b74b213b 100644
+index 38f95c6..619f01f 100644
 --- a/tests/unseencheck.c
 +++ b/tests/unseencheck.c
 @@ -203,6 +203,28 @@ int main(void) {
@@ -4784,7 +4853,7 @@ index 38f95c6ee5ffb435a0d01e9436396f78e727377e..619f01f576c051c91f9de069f66fe489
  
 diff --git a/tests/wboit_blend_check.c b/tests/wboit_blend_check.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..341505e320dd21623dc92c3b96f266f007d42409
+index 0000000..341505e
 --- /dev/null
 +++ b/tests/wboit_blend_check.c
 @@ -0,0 +1,1018 @@
@@ -5808,7 +5877,7 @@ index 0000000000000000000000000000000000000000..341505e320dd21623dc92c3b96f266f0
 +}
 diff --git a/third_party/build_android_libs.sh b/third_party/build_android_libs.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..d0f68ea7b86c92391bd8cb15f5ba0a5e2f7cbd56
+index 0000000..d0f68ea
 --- /dev/null
 +++ b/third_party/build_android_libs.sh
 @@ -0,0 +1,114 @@
